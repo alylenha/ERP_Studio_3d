@@ -1,4 +1,4 @@
-# Envia as mudanças de código do ERP para o GitHub (alylenha/ERP_Studio_3d).
+﻿# Envia as mudanças de código do ERP para o GitHub (alylenha/ERP_Studio_3d).
 # Executado pela tarefa agendada "ERP Studio 3D - Sync GitHub" (ver -Register).
 #
 # Uso manual:
