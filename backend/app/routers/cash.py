@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 
 from ..auth import current_user
 from ..db import db_dep
+from ._common import finite_float
 
 router = APIRouter()
 
@@ -113,7 +114,7 @@ async def create_account(
         return _error("Informe o nome do caixa.")
     raw_opening = body.get("opening_balance", body.get("openingBalance", 0))
     try:
-        opening = float(raw_opening or 0)
+        opening = finite_float(raw_opening or 0)
     except (TypeError, ValueError):
         opening = 0.0
     now = _now()
@@ -169,7 +170,7 @@ async def update_account(
     opening = body.get("opening_balance", body.get("openingBalance"))
     if opening is not None:
         try:
-            parsed = float(opening)
+            parsed = finite_float(opening)
         except (TypeError, ValueError):
             return _error("Saldo inicial inválido.")
         sets.append("opening_balance = ?")
@@ -243,7 +244,7 @@ def _validate_movement(
     if movement_type not in ("in", "out"):
         return None, _error("O tipo deve ser entrada ou saída.")
     try:
-        amount = float(body.get("amount"))
+        amount = finite_float(body.get("amount"))
     except (TypeError, ValueError):
         return None, _error("O valor deve ser maior que zero.")
     if amount <= 0:
@@ -419,7 +420,7 @@ def _parse_amount(raw: str) -> float | None:
         else cleaned.replace(",", "")
     )
     try:
-        return float(normalized)
+        return finite_float(normalized)
     except ValueError:
         return None
 

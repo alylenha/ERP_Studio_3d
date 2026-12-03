@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse
 
 from ..auth import current_user
 from ..db import db_dep
+from ._common import num
 
 router = APIRouter()
 
@@ -27,10 +28,7 @@ def _error(message: str, status: int = 400) -> JSONResponse:
 
 
 def _number(value: Any, default: float | None = None) -> float | None:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return default
+    return num(value, default)
 
 
 def map_invoice(row: sqlite3.Row) -> dict:

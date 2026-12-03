@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 import uuid
 from typing import Any
@@ -36,12 +37,24 @@ def text(value: Any) -> str | None:
     return stripped or None
 
 
+def finite_float(value: Any) -> float:
+    """float() que recusa NaN e infinito (ValueError).
+
+    O json do Python aceita os literais NaN/Infinity e float() aceita "inf" e
+    "nan"; no SQLite um NaN vira NULL e um infinito salvo quebra o JSON de toda
+    listagem que o inclua.
+    """
+    parsed = float(value)
+    if not math.isfinite(parsed):
+        raise ValueError("número não finito")
+    return parsed
+
+
 def num(value: Any, default: float | None = None) -> float | None:
     try:
-        parsed = float(value)
+        return finite_float(value)
     except (TypeError, ValueError):
         return default
-    return parsed
 
 
 def whole(value: Any, default: int = 0) -> int:
