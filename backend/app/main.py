@@ -122,6 +122,33 @@ async def require_password(request: Request, call_next):
     return await call_next(request)
 
 
+UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+
+
+@app.middleware("http")
+async def block_cross_site_writes(request: Request, call_next):
+    """Bloqueia gravações na API vindas de outro site (CSRF).
+
+    O servidor escuta na rede local e, sem senha, aceita qualquer requisição;
+    como o corpo é lido como JSON seja qual for o Content-Type, um site
+    qualquer aberto no navegador poderia enviar um POST "text/plain" (que não
+    passa por preflight) e criar ou apagar dados. Navegadores atuais mandam
+    `Sec-Fetch-Site`; só "cross-site" é recusado, então a própria interface,
+    o proxy do Vite e clientes sem o header (curl, scripts) seguem funcionando.
+    """
+    if (
+        request.method in UNSAFE_METHODS
+        and request.url.path.startswith("/api/")
+        and request.headers.get("sec-fetch-site", "").lower() == "cross-site"
+    ):
+        return JSONResponse(
+            {"error": "Requisição de outro site bloqueada."},
+            status_code=403,
+            headers={"Cache-Control": "no-store"},
+        )
+    return await call_next(request)
+
+
 @app.middleware("http")
 async def response_headers(request: Request, call_next):
     response = await call_next(request)
