@@ -54,6 +54,7 @@ import {
 import { AssistantDock } from './ai'
 import { QuoteDocument, compositionFor } from './quote-document'
 import { FilamentChart } from './filament-chart'
+import { QualityPanel } from './quality'
 import './style.css'
 
 type Module = 'dashboard' | 'financeiro' | 'crm' | 'production' | 'inventory'
@@ -76,7 +77,7 @@ const filamentStockRatio = (material: Material) => {
     Math.max(material.minimumStock * 2, material.currentStock, 1)
   return Math.max(0, Math.min(100, (material.currentStock / reference) * 100))
 }
-type ProductionView = 'queue' | 'calculator' | 'products'
+type ProductionView = 'queue' | 'calculator' | 'products' | 'quality'
 type FinanceView = 'fluxo' | 'cobrancas' | 'contas'
 type StatusFilter = 'all' | 'draft' | 'unpaid' | 'paid'
 type MovementFilter = 'all' | 'in' | 'out'
@@ -1858,6 +1859,8 @@ function App() {
   const [filamentMode, setFilamentMode] = useState<'stock' | 'used'>('stock')
   const [filamentFilter, setFilamentFilter] = useState('all')
   const [productionView, setProductionView] = useState<ProductionView>('queue')
+  // Job escolhido pela ação "Registrar falha"; abre a aba Qualidade já preenchida.
+  const [qualityJobId, setQualityJobId] = useState<string | null>(null)
   const [selectedProductId, setSelectedProductId] = useState<string | null>(null)
   const [selectedQuoteId, setSelectedQuoteId] = useState<string | null>(null)
   const [selectedLotId, setSelectedLotId] = useState<string | null>(null)
@@ -5018,6 +5021,17 @@ function App() {
                 Produtos
                 <em>{products.length}</em>
               </button>
+              <button
+                role="tab"
+                aria-selected={productionView === 'quality'}
+                className={productionView === 'quality' ? 'active' : undefined}
+                onClick={() => {
+                  setQualityJobId(null)
+                  setProductionView('quality')
+                }}
+              >
+                Qualidade
+              </button>
             </div>
 
             {productionView === 'queue' && (
@@ -5413,6 +5427,16 @@ function App() {
                       <div className="foot-actions">
                         <button
                           className="tiny-btn"
+                          disabled={busy}
+                          onClick={() => {
+                            setQualityJobId(activeJob.id)
+                            setProductionView('quality')
+                          }}
+                        >
+                          Registrar falha
+                        </button>
+                        <button
+                          className="tiny-btn"
                           disabled={busy || activeJob.stage === 'done'}
                           onClick={() =>
                             requestStageMove(activeJob, JOB_STAGE_KEYS[stageIndex(activeJob.stage) + 1])
@@ -5453,6 +5477,15 @@ function App() {
                 product={calculatorProduct}
                 initialInputs={calculatorSeed?.inputs}
                 onSave={saveCalculatorProduct}
+              />
+            )}
+
+            {productionView === 'quality' && (
+              <QualityPanel
+                jobs={printJobs}
+                materials={materials}
+                initialJobId={qualityJobId}
+                onChanged={loadAll}
               />
             )}
 
