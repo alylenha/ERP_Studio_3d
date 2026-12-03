@@ -14,6 +14,7 @@ Variáveis reconhecidas:
     APP_USER_ID/NAME/EMAIL      identidade mostrada dentro do app
     APP_LOG_LEVEL               nível de log do uvicorn (padrão: info)
     APP_FORWARDED_ALLOW_IPS     proxies confiáveis quando há reverse proxy
+    APP_SECRET_KEY              chave Fernet para cifrar segredos (padrão: backend/data/secret.key)
 """
 
 from __future__ import annotations

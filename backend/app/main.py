@@ -26,6 +26,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .auth import current_user
 from .db import get_db
+from .secret_box import encrypt_legacy_ai_keys
 from .routers import (
     ai,
     cash,
@@ -62,6 +63,8 @@ async def lifespan(_: FastAPI):
     try:
         with get_db() as conn:
             conn.execute("SELECT 1").fetchone()
+            if encrypt_legacy_ai_keys(conn):
+                logger.info("Chave de API da IA cifrada no banco.")
         logger.info("Banco SQLite pronto.")
     except Exception:  # noqa: BLE001 - o erro real aparece no log, não derruba a API
         logger.exception("Falha ao inicializar o banco de dados.")

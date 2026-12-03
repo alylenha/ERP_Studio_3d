@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from ..auth import current_user
 from ..db import db_dep
+from ..secret_box import decrypt, encrypt
 from ._common import error, json_body, now_ms
 
 router = APIRouter()
@@ -711,7 +712,7 @@ def read_settings(conn: sqlite3.Connection, owner: str) -> dict | None:
         "transport": "browser" if row["transport"] == "browser" else "server",
         "baseUrl": str(row["base_url"] or DEFAULT_SETTINGS["baseUrl"]),
         "model": str(row["model"] or DEFAULT_SETTINGS["model"]),
-        "apiKey": str(row["api_key"]) if row["api_key"] else None,
+        "apiKey": decrypt(str(row["api_key"])) if row["api_key"] else None,
     }
 
 
@@ -785,7 +786,7 @@ async def put_settings(
         "ON CONFLICT(owner_sub) DO UPDATE SET preset = excluded.preset, "
         "transport = excluded.transport, base_url = excluded.base_url, "
         "model = excluded.model, api_key = excluded.api_key, updated_at = excluded.updated_at",
-        (owner, preset, transport, base_url, model, api_key, now_ms()),
+        (owner, preset, transport, base_url, model, encrypt(api_key), now_ms()),
     )
     settings = read_settings(conn, owner)
     return {"settings": public_settings(settings or DEFAULT_SETTINGS, True)}

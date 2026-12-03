@@ -14,6 +14,7 @@ Uso:
 from __future__ import annotations
 
 import argparse
+import shutil
 import sqlite3
 import sys
 from datetime import datetime
@@ -65,6 +66,12 @@ def main() -> None:
     )
     for old in copies[args.keep :]:
         old.unlink(missing_ok=True)
+
+    # A chave que cifra segredos do banco (ex.: chave de API da IA) precisa
+    # acompanhar o backup; sem ela esses campos ficam ilegíveis na restauração.
+    secret_key = source.parent / "secret.key"
+    if secret_key.is_file():
+        shutil.copy2(secret_key, destination_dir / "secret.key")
 
     size = destination.stat().st_size
     print(f"backup: {destination} ({size} bytes, {len(copies[:args.keep])} cópias mantidas)")
