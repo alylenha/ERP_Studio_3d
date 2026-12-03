@@ -159,6 +159,14 @@ MIGRATIONS = [
         "ALTER TABLE production_logs ADD COLUMN material_lot_id TEXT",
         [],
     ),
+    (
+        # Filamento perdido numa falha (refugo): ligado à não conformidade, não
+        # ao job, para não voltar ao estoque quando o job muda de fase.
+        "production_logs",
+        "nonconformance_id",
+        "ALTER TABLE production_logs ADD COLUMN nonconformance_id TEXT",
+        [],
+    ),
 ]
 
 
@@ -197,6 +205,10 @@ def _ensure_schema(conn: sqlite3.Connection, key: str) -> None:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS production_logs_job "
             "ON production_logs(owner_sub, print_job_id)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS production_logs_nonconformance "
+            "ON production_logs(owner_sub, nonconformance_id)"
         )
         # Orçamentos antigos criados a partir de prospecção entram em "Em contato".
         conn.execute("UPDATE quotes SET crm_stage = 'contact' WHERE crm_stage = 'prospecting'")

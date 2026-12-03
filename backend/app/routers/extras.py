@@ -479,6 +479,16 @@ def delete_production_log(
     conn: sqlite3.Connection = Depends(db_dep),
     user: dict = Depends(current_user),
 ):
+    linked = conn.execute(
+        "SELECT nonconformance_id FROM production_logs WHERE id = ? AND owner_sub = ?",
+        (log_id, user["sub"]),
+    ).fetchone()
+    if linked is not None and linked["nonconformance_id"]:
+        return error(
+            "Esta saída é refugo de uma não conformidade. Apague o registro da falha "
+            "para devolver o filamento.",
+            409,
+        )
     conn.execute(
         "DELETE FROM production_logs WHERE id = ? AND owner_sub = ?", (log_id, user["sub"])
     )

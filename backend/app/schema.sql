@@ -185,6 +185,7 @@ CREATE TABLE IF NOT EXISTS production_logs (
     print_job_id TEXT,
     material_id TEXT,
     material_lot_id TEXT,
+    nonconformance_id TEXT,
     weight_used REAL NOT NULL DEFAULT 0,
     duration_minutes INTEGER NOT NULL DEFAULT 0,
     success INTEGER NOT NULL DEFAULT 1,
@@ -416,6 +417,34 @@ CREATE TABLE IF NOT EXISTS job_component_consumptions (
     created_at INTEGER NOT NULL
   );
 
+-- Não conformidades (falhas de impressão, defeitos, reclamações). Listas de
+-- defeito/fase/decisão ficam em app/quality.py e src/shared/quality.ts.
+CREATE TABLE IF NOT EXISTS nonconformances (
+    id TEXT PRIMARY KEY,
+    owner_sub TEXT NOT NULL,
+    print_job_id TEXT,
+    material_id TEXT,
+    printer TEXT,
+    slicer_profile TEXT,
+    defect TEXT NOT NULL,
+    phase TEXT NOT NULL,
+    disposition TEXT NOT NULL,
+    quantity_affected REAL NOT NULL DEFAULT 1,
+    grams_lost REAL NOT NULL DEFAULT 0,
+    hours_lost REAL NOT NULL DEFAULT 0,
+    details TEXT,
+    root_cause TEXT,
+    corrective_action TEXT,
+    action_owner TEXT,
+    action_due INTEGER,
+    effectiveness_check TEXT,
+    status TEXT NOT NULL DEFAULT 'open',
+    occurred_at INTEGER NOT NULL,
+    closed_at INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+
 CREATE INDEX IF NOT EXISTS companies_owner_created ON companies(owner_sub, created_at DESC, id DESC);
 
 CREATE INDEX IF NOT EXISTS contacts_owner_created ON contacts(owner_sub, created_at DESC, id DESC);
@@ -485,3 +514,7 @@ CREATE INDEX IF NOT EXISTS job_stage_events_owner_job ON job_stage_events(owner_
 CREATE INDEX IF NOT EXISTS product_checklist_items_owner ON product_checklist_items(owner_sub, product_id, position);
 
 CREATE INDEX IF NOT EXISTS job_checklist_items_owner ON job_checklist_items(owner_sub, print_job_id, position);
+
+CREATE INDEX IF NOT EXISTS nonconformances_owner_occurred ON nonconformances(owner_sub, occurred_at DESC, id DESC);
+
+CREATE INDEX IF NOT EXISTS nonconformances_owner_job ON nonconformances(owner_sub, print_job_id);

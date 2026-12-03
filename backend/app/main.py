@@ -36,6 +36,7 @@ from .routers import (
     invoices,
     jobs,
     products,
+    quality,
     quotes,
     recurring,
 )
@@ -260,6 +261,7 @@ app.include_router(inventory.router)
 app.include_router(products.router)
 app.include_router(quotes.router)
 app.include_router(recurring.router)
+app.include_router(quality.router)
 app.include_router(ai.router)
 
 

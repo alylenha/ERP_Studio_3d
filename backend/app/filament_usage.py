@@ -30,12 +30,15 @@ def material_label(conn: sqlite3.Connection, owner: str, material_id: str | None
     return label or row["name"]
 
 
-def release_job_usage(conn: sqlite3.Connection, owner: str, job_id: str, now: int) -> int:
-    """Desfaz a saída registrada para o job e devolve lote + estoque."""
+def _release_logs(
+    conn: sqlite3.Connection, owner: str, column: str, value: str, now: int
+) -> int:
+    """Devolve ao lote e ao estoque as gramas das linhas do razão e as apaga."""
+    assert column in ("print_job_id", "nonconformance_id")
     rows = conn.execute(
-        "SELECT id, material_lot_id, material_id, weight_used FROM production_logs "
-        "WHERE owner_sub = ? AND print_job_id = ?",
-        (owner, job_id),
+        f"SELECT id, material_lot_id, material_id, weight_used FROM production_logs "
+        f"WHERE owner_sub = ? AND {column} = ?",
+        (owner, value),
     ).fetchall()
     for row in rows:
         weight = float(row["weight_used"] or 0)
@@ -53,28 +56,40 @@ def release_job_usage(conn: sqlite3.Connection, owner: str, job_id: str, now: in
                 (weight, now, row["material_id"], owner),
             )
     conn.execute(
-        "DELETE FROM production_logs WHERE owner_sub = ? AND print_job_id = ?",
-        (owner, job_id),
+        f"DELETE FROM production_logs WHERE owner_sub = ? AND {column} = ?",
+        (owner, value),
     )
     return len(rows)
 
 
-def sync_job_usage(conn: sqlite3.Connection, owner: str, job_id: str, now: int) -> None:
-    """Recalcula a saída do job: solta o que havia e consome de novo se concluído."""
-    release_job_usage(conn, owner, job_id, now)
-    job = conn.execute(
-        "SELECT material_id, filament_used, stage, status FROM print_jobs "
-        "WHERE id = ? AND owner_sub = ?",
-        (job_id, owner),
-    ).fetchone()
-    if job is None:
-        return
-    stage = job["stage"] or stage_for_status(job["status"])
-    material_id = job["material_id"]
-    grams = float(job["filament_used"] or 0)
-    if stage != "done" or not material_id or grams <= 0:
-        return
+def release_job_usage(conn: sqlite3.Connection, owner: str, job_id: str, now: int) -> int:
+    """Desfaz a saída registrada para o job e devolve lote + estoque.
 
+    Só pega linhas com `print_job_id`; o refugo de uma não conformidade fica
+    ligado à RNC (print_job_id NULL) e não volta quando o job muda de fase.
+    """
+    return _release_logs(conn, owner, "print_job_id", job_id, now)
+
+
+def release_nonconformance_usage(
+    conn: sqlite3.Connection, owner: str, nonconformance_id: str, now: int
+) -> int:
+    """Devolve o filamento perdido registrado por uma não conformidade."""
+    return _release_logs(conn, owner, "nonconformance_id", nonconformance_id, now)
+
+
+def consume_fifo(
+    conn: sqlite3.Connection,
+    owner: str,
+    material_id: str,
+    grams: float,
+    now: int,
+    *,
+    job_id: str | None = None,
+    nonconformance_id: str | None = None,
+    success: bool = True,
+) -> float:
+    """Baixa `grams` dos lotes mais antigos e grava o razão. Retorna o que faltou."""
     remaining = grams
     consumed = 0.0
     lots = conn.execute(
@@ -83,6 +98,12 @@ def sync_job_usage(conn: sqlite3.Connection, owner: str, job_id: str, now: int) 
         "ORDER BY purchased_at ASC, created_at ASC, id ASC",
         (owner, material_id),
     ).fetchall()
+    insert = (
+        "INSERT INTO production_logs (id, owner_sub, print_job_id, nonconformance_id, "
+        "material_id, material_lot_id, weight_used, duration_minutes, success, notes, "
+        "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)"
+    )
+    flag = 1 if success else 0
     for lot in lots:
         if remaining <= 1e-6:
             break
@@ -93,16 +114,16 @@ def sync_job_usage(conn: sqlite3.Connection, owner: str, job_id: str, now: int) 
         bought = float(lot["quantity"] or 0)
         unit_cost = (float(lot["total_cost"] or 0) / bought) if bought > 0 else 0.0
         conn.execute(
-            "INSERT INTO production_logs (id, owner_sub, print_job_id, material_id, "
-            "material_lot_id, weight_used, duration_minutes, success, notes, created_at, "
-            "updated_at) VALUES (?, ?, ?, ?, ?, ?, 0, 1, ?, ?, ?)",
+            insert,
             (
                 new_id(),
                 owner,
                 job_id,
+                nonconformance_id,
                 material_id,
                 lot["id"],
                 take,
+                flag,
                 f"{lot['code']} · R$ {unit_cost:.4f}/g",
                 now,
                 now,
@@ -125,17 +146,38 @@ def sync_job_usage(conn: sqlite3.Connection, owner: str, job_id: str, now: int) 
     if remaining > 1e-6:
         # Falta de estoque não trava a produção: fica registrada para reposição.
         conn.execute(
-            "INSERT INTO production_logs (id, owner_sub, print_job_id, material_id, "
-            "material_lot_id, weight_used, duration_minutes, success, notes, created_at, "
-            "updated_at) VALUES (?, ?, ?, ?, NULL, ?, 0, 1, ?, ?, ?)",
+            insert,
             (
                 new_id(),
                 owner,
                 job_id,
+                nonconformance_id,
                 material_id,
+                None,
                 remaining,
+                flag,
                 f"Faltaram {remaining:.0f} g em estoque",
                 now,
                 now,
             ),
         )
+        return remaining
+    return 0.0
+
+
+def sync_job_usage(conn: sqlite3.Connection, owner: str, job_id: str, now: int) -> None:
+    """Recalcula a saída do job: solta o que havia e consome de novo se concluído."""
+    release_job_usage(conn, owner, job_id, now)
+    job = conn.execute(
+        "SELECT material_id, filament_used, stage, status FROM print_jobs "
+        "WHERE id = ? AND owner_sub = ?",
+        (job_id, owner),
+    ).fetchone()
+    if job is None:
+        return
+    stage = job["stage"] or stage_for_status(job["status"])
+    material_id = job["material_id"]
+    grams = float(job["filament_used"] or 0)
+    if stage != "done" or not material_id or grams <= 0:
+        return
+    consume_fifo(conn, owner, material_id, grams, now, job_id=job_id)

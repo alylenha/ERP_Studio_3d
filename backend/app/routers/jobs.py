@@ -392,6 +392,37 @@ async def update_job(
     return {"ok": True}
 
 
+def apply_stage_move(
+    conn: sqlite3.Connection, owner: str, job: sqlite3.Row, stage: str, now: int
+) -> tuple[str, int | None]:
+    """Move o job de fase: grava o histórico e baixa/devolve o material.
+
+    `job` precisa ter id, stage, status e completed_at. Usado pelo kanban e pelo
+    registro de falha (que devolve o job à fila).
+    """
+    job_id = job["id"]
+    current = job["stage"] or stage_for_status(job["status"])
+    status = status_for_stage(stage)
+    completed_at = (job["completed_at"] or now) if stage == "done" else None
+    conn.execute(
+        "UPDATE print_jobs SET stage = ?, status = ?, completed_at = ?, updated_at = ? "
+        "WHERE id = ? AND owner_sub = ?",
+        (stage, status, completed_at, now, job_id, owner),
+    )
+    conn.execute(
+        "INSERT INTO job_stage_events (id, owner_sub, print_job_id, from_stage, to_stage, "
+        "entered_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (new_id(), owner, job_id, current, stage, now, now),
+    )
+    if stage == "done":
+        sync_job_usage(conn, owner, job_id, now)
+        sync_job_component_usage(conn, owner, job_id, now)
+    elif current == "done":
+        release_job_usage(conn, owner, job_id, now)
+        release_job_component_usage(conn, owner, job_id, now)
+    return status, completed_at
+
+
 @router.patch("/api/print-jobs/{job_id}/stage")
 async def move_job_stage(
     job_id: str,
@@ -425,25 +456,7 @@ async def move_job_stage(
                 f'Voltar para {stage_label(stage)} exige digitar '
                 f'"{BACKWARD_STAGE_CONFIRMATION}".'
             )
-    now = now_ms()
-    status = status_for_stage(stage)
-    completed_at = (job["completed_at"] or now) if stage == "done" else None
-    conn.execute(
-        "UPDATE print_jobs SET stage = ?, status = ?, completed_at = ?, updated_at = ? "
-        "WHERE id = ? AND owner_sub = ?",
-        (stage, status, completed_at, now, job_id, owner),
-    )
-    conn.execute(
-        "INSERT INTO job_stage_events (id, owner_sub, print_job_id, from_stage, to_stage, "
-        "entered_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (new_id(), owner, job_id, current, stage, now, now),
-    )
-    if stage == "done":
-        sync_job_usage(conn, owner, job_id, now)
-        sync_job_component_usage(conn, owner, job_id, now)
-    elif current == "done":
-        release_job_usage(conn, owner, job_id, now)
-        release_job_component_usage(conn, owner, job_id, now)
+    status, completed_at = apply_stage_move(conn, owner, job, stage, now_ms())
     return {"ok": True, "stage": stage, "status": status, "completedAt": completed_at, "moved": True}
 
 
