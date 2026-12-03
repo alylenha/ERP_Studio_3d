@@ -169,6 +169,42 @@ async def block_cross_site_writes(request: Request, call_next):
     return await call_next(request)
 
 
+# Rotas que recebem arquivo (CSV) em vez de JSON.
+UPLOAD_PREFIXES = ("/api/import/",)
+UPLOAD_TYPES = ("text/csv", "text/plain", "application/vnd.ms-excel")
+
+
+def _has_body(request: Request) -> bool:
+    length = request.headers.get("content-length")
+    if length is not None:
+        return length.strip() not in ("", "0")
+    return "transfer-encoding" in request.headers
+
+
+@app.middleware("http")
+async def require_json_body(request: Request, call_next):
+    """Gravações com corpo precisam declarar JSON (defesa extra contra CSRF).
+
+    Formulários HTML de outro site só conseguem mandar text/plain,
+    form-urlencoded ou multipart; exigir application/json fecha essa porta
+    mesmo se o navegador não mandar Sec-Fetch-Site nem Origin. A importação
+    de CSV aceita os tipos de texto que os navegadores usam para arquivos.
+    """
+    path = request.url.path
+    if request.method in UNSAFE_METHODS and path.startswith("/api/") and _has_body(request):
+        content_type = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
+        allowed = content_type == "application/json"
+        if not allowed and path.startswith(UPLOAD_PREFIXES):
+            allowed = content_type in UPLOAD_TYPES or content_type == ""
+        if not allowed:
+            return JSONResponse(
+                {"error": "Envie os dados como JSON (Content-Type: application/json)."},
+                status_code=415,
+                headers={"Cache-Control": "no-store"},
+            )
+    return await call_next(request)
+
+
 @app.middleware("http")
 async def response_headers(request: Request, call_next):
     response = await call_next(request)

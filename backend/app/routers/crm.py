@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse
 
 from ..auth import current_user
 from ..db import db_dep
+from ._common import json_body
 
 router = APIRouter()
 
@@ -101,7 +102,7 @@ async def create_company(
     conn: sqlite3.Connection = Depends(db_dep),
     user: dict = Depends(current_user),
 ):
-    body: Any = await request.json()
+    body: Any = await json_body(request)
     name = body.get("name") if isinstance(body, dict) else None
     if not isinstance(name, str) or not name.strip():
         return _error("Company name is required.")
@@ -134,7 +135,7 @@ async def update_company(
     conn: sqlite3.Connection = Depends(db_dep),
     user: dict = Depends(current_user),
 ):
-    body: Any = await request.json()
+    body: Any = await json_body(request)
     name = body.get("name") if isinstance(body, dict) else None
     if not isinstance(name, str) or not name.strip():
         return _error("Company name is required.")
@@ -176,7 +177,7 @@ async def create_supplier(
     conn: sqlite3.Connection = Depends(db_dep),
     user: dict = Depends(current_user),
 ):
-    body: Any = await request.json()
+    body: Any = await json_body(request)
     name = body.get("name") if isinstance(body, dict) else None
     if not isinstance(name, str) or not name.strip():
         return _error("Informe o nome do fornecedor.")
@@ -231,7 +232,7 @@ async def update_supplier(
     conn: sqlite3.Connection = Depends(db_dep),
     user: dict = Depends(current_user),
 ):
-    body: Any = await request.json()
+    body: Any = await json_body(request)
     if not isinstance(body, dict):
         return _error("Invalid data.")
     conn.execute(
@@ -282,7 +283,7 @@ async def create_contact(
     conn: sqlite3.Connection = Depends(db_dep),
     user: dict = Depends(current_user),
 ):
-    body: Any = await request.json()
+    body: Any = await json_body(request)
     first_name = body.get("first_name") if isinstance(body, dict) else None
     if not isinstance(first_name, str) or not first_name.strip():
         return _error("First name is required.")
@@ -337,7 +338,7 @@ async def update_contact(
     conn: sqlite3.Connection = Depends(db_dep),
     user: dict = Depends(current_user),
 ):
-    body: Any = await request.json()
+    body: Any = await json_body(request)
     if not isinstance(body, dict):
         return _error("Invalid data.")
     conn.execute(
@@ -387,7 +388,7 @@ async def create_deal(
     conn: sqlite3.Connection = Depends(db_dep),
     user: dict = Depends(current_user),
 ):
-    body: Any = await request.json()
+    body: Any = await json_body(request)
     if not isinstance(body, dict) or "title" not in body or "value" not in body or "stage" not in body:
         return _error("Title, value and stage are required.")
     now = _now()
@@ -431,7 +432,7 @@ async def update_deal(
     conn: sqlite3.Connection = Depends(db_dep),
     user: dict = Depends(current_user),
 ):
-    body: Any = await request.json()
+    body: Any = await json_body(request)
     if not isinstance(body, dict):
         return _error("Invalid data.")
     conn.execute(

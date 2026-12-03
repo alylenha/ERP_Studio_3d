@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 
 from ..auth import current_user
 from ..db import db_dep
-from ._common import num
+from ._common import json_body, num
 
 router = APIRouter()
 
@@ -93,7 +93,7 @@ async def create_invoice(
     conn: sqlite3.Connection = Depends(db_dep),
     user: dict = Depends(current_user),
 ):
-    body: Any = await request.json()
+    body: Any = await json_body(request)
     if not isinstance(body, dict) or "number" not in body or "company_id" not in body:
         return _error("Invoice number and company_id are required.")
     now = _now()
@@ -176,7 +176,7 @@ async def update_invoice(
     conn: sqlite3.Connection = Depends(db_dep),
     user: dict = Depends(current_user),
 ):
-    body: Any = await request.json()
+    body: Any = await json_body(request)
     if not isinstance(body, dict):
         return _error("Invalid data.")
     conn.execute(
@@ -209,7 +209,7 @@ async def delete_invoice(
     user: dict = Depends(current_user),
 ):
     try:
-        body = await request.json()
+        body = await json_body(request)
     except Exception:
         body = None
     confirmation = ""
@@ -266,7 +266,7 @@ async def create_invoice_item(
     conn: sqlite3.Connection = Depends(db_dep),
     user: dict = Depends(current_user),
 ):
-    body: Any = await request.json()
+    body: Any = await json_body(request)
     invoice_id = body.get("invoice_id") if isinstance(body, dict) else None
     if not invoice_id:
         return _error("Informe a fatura do item.")
@@ -311,7 +311,7 @@ async def update_invoice_item(
     conn: sqlite3.Connection = Depends(db_dep),
     user: dict = Depends(current_user),
 ):
-    body: Any = await request.json()
+    body: Any = await json_body(request)
     if not isinstance(body, dict):
         return _error("Invalid data.")
     conn.execute(
@@ -364,7 +364,7 @@ async def settle_invoice(
     conn: sqlite3.Connection = Depends(db_dep),
     user: dict = Depends(current_user),
 ):
-    body: Any = await request.json()
+    body: Any = await json_body(request)
     account_id = body.get("cash_account_id") if isinstance(body, dict) else None
     if not account_id:
         return _error("Selecione um caixa para baixar a fatura.")

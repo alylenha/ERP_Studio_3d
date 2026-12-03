@@ -143,6 +143,38 @@ def test_sem_sec_fetch_site_origin_do_proprio_servidor_passa(client):
     assert response.status_code == 201
 
 
+@pytest.mark.parametrize(
+    "content_type",
+    ["text/plain", "application/x-www-form-urlencoded", "multipart/form-data; boundary=x", None],
+)
+def test_gravacao_exige_content_type_json(client, content_type):
+    headers = {"Content-Type": content_type} if content_type else {}
+    response = client.post("/api/companies", content=b'{"name": "Form"}', headers=headers)
+    assert response.status_code == 415
+    assert client.get("/api/companies").json()["companies"] == []
+
+
+def test_json_com_charset_e_post_sem_corpo_passam(client):
+    response = client.post(
+        "/api/companies",
+        content='{"name": "Cliente"}'.encode("utf-8"),
+        headers={"Content-Type": "application/json; charset=utf-8"},
+    )
+    assert response.status_code == 201
+    # Sem corpo não há o que validar; a rota responde com o próprio erro.
+    assert client.post("/api/companies").status_code == 400
+
+
+def test_importacao_csv_aceita_text_csv(client, account_and_company):
+    account, _ = account_and_company
+    response = client.post(
+        f"/api/import/cash-movements?account_id={account['id']}",
+        content="Tipo,Valor,Descrição,Data\nEntrada,5,Ok,16/11/2026\n".encode("utf-8"),
+        headers={"Content-Type": "text/csv"},
+    )
+    assert response.status_code == 200
+
+
 def test_get_de_outro_site_continua_liberado(client):
     response = client.get("/api/health", headers={"Sec-Fetch-Site": "cross-site"})
     assert response.status_code == 200

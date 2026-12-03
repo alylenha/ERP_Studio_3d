@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse
 
 from ..auth import current_user
 from ..db import db_dep
-from ._common import finite_float
+from ._common import finite_float, json_body
 
 router = APIRouter()
 
@@ -106,7 +106,7 @@ async def create_account(
     conn: sqlite3.Connection = Depends(db_dep),
     user: dict = Depends(current_user),
 ):
-    body: Any = await request.json()
+    body: Any = await json_body(request)
     if not isinstance(body, dict):
         return _error("Dados inválidos.")
     name = body.get("name")
@@ -150,7 +150,7 @@ async def update_account(
     conn: sqlite3.Connection = Depends(db_dep),
     user: dict = Depends(current_user),
 ):
-    body: Any = await request.json()
+    body: Any = await json_body(request)
     if not isinstance(body, dict):
         return _error("Dados inválidos.")
 
@@ -282,7 +282,7 @@ async def create_movement(
     conn: sqlite3.Connection = Depends(db_dep),
     user: dict = Depends(current_user),
 ):
-    data, problem = _validate_movement(await request.json(), conn, user)
+    data, problem = _validate_movement(await json_body(request), conn, user)
     if problem:
         return problem
     now = _now()
@@ -318,7 +318,7 @@ async def update_movement(
     conn: sqlite3.Connection = Depends(db_dep),
     user: dict = Depends(current_user),
 ):
-    data, problem = _validate_movement(await request.json(), conn, user)
+    data, problem = _validate_movement(await json_body(request), conn, user)
     if problem:
         return problem
     cursor = conn.execute(
@@ -353,7 +353,7 @@ async def delete_movement(
     user: dict = Depends(current_user),
 ):
     try:
-        body = await request.json()
+        body = await json_body(request)
     except Exception:
         body = None
     confirmation = ""
