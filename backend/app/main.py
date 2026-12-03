@@ -17,6 +17,7 @@ import os
 import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.gzip import GZipMiddleware
@@ -125,6 +126,23 @@ async def require_password(request: Request, call_next):
 UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 
+def _is_cross_site(request: Request) -> bool:
+    fetch_site = request.headers.get("sec-fetch-site")
+    if fetch_site is not None:
+        return fetch_site.strip().lower() == "cross-site"
+    origin = request.headers.get("origin")
+    if origin is None:
+        return False
+    if origin.strip().lower() == "null":
+        return True
+    origin_host = (urlsplit(origin).netloc or "").lower()
+    allowed = {
+        (request.headers.get("host") or "").lower(),
+        (request.headers.get("x-forwarded-host") or "").split(",")[0].strip().lower(),
+    }
+    return origin_host not in allowed
+
+
 @app.middleware("http")
 async def block_cross_site_writes(request: Request, call_next):
     """Bloqueia gravações na API vindas de outro site (CSRF).
@@ -133,13 +151,15 @@ async def block_cross_site_writes(request: Request, call_next):
     como o corpo é lido como JSON seja qual for o Content-Type, um site
     qualquer aberto no navegador poderia enviar um POST "text/plain" (que não
     passa por preflight) e criar ou apagar dados. Navegadores atuais mandam
-    `Sec-Fetch-Site`; só "cross-site" é recusado, então a própria interface,
-    o proxy do Vite e clientes sem o header (curl, scripts) seguem funcionando.
+    `Sec-Fetch-Site` (só "cross-site" é recusado), mas apenas para https e
+    localhost: acessando por http://IP-da-rede o header não vem. Nesse caso
+    vale o `Origin`, que precisa bater com o `Host`. Clientes sem nenhum dos
+    dois (curl, scripts) seguem funcionando.
     """
     if (
         request.method in UNSAFE_METHODS
         and request.url.path.startswith("/api/")
-        and request.headers.get("sec-fetch-site", "").lower() == "cross-site"
+        and _is_cross_site(request)
     ):
         return JSONResponse(
             {"error": "Requisição de outro site bloqueada."},

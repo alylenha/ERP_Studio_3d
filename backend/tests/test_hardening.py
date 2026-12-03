@@ -89,17 +89,22 @@ def test_lote_recusa_quantidade_infinita(client):
 
 def test_importacao_csv_ignora_valor_infinito(client, account_and_company):
     account, _ = account_and_company
-    csv = "data;descricao;valor;tipo\n01/11/2026;Venda;inf;entrada\n"
+    csv = (
+        "Tipo,Valor,Descrição,Data\n"
+        "Entrada,10,Venda boa,16/11/2026\n"
+        "Entrada,inf,Venda infinita,17/11/2026\n"
+    )
     response = client.post(
         f"/api/import/cash-movements?account_id={account['id']}",
         content=csv.encode("utf-8"),
         headers={"Content-Type": "text/csv; charset=utf-8"},
     )
-    assert response.status_code in (200, 201, 400)
+    assert response.status_code == 200
+    assert response.json()["imported"] == 1
     listed = client.get("/api/cash-movements")
     assert listed.status_code == 200
-    for movement in listed.json()["cash_movements"]:
-        assert math.isfinite(movement["amount"])
+    movements = listed.json()["cash_movements"]
+    assert [movement["amount"] for movement in movements] == [10]
 
 
 # ------------------------------------------------------------------- CSRF
@@ -116,6 +121,24 @@ def test_post_de_outro_site_e_bloqueado(client):
 def test_post_da_propria_interface_passa(client):
     response = post_raw(
         client, "/api/companies", '{"name": "Cliente"}', **{"Sec-Fetch-Site": "same-origin"}
+    )
+    assert response.status_code == 201
+
+
+def test_sem_sec_fetch_site_origin_de_outro_site_e_bloqueado(client):
+    # Em http:// pela rede local o navegador não manda Sec-Fetch-Site.
+    response = post_raw(
+        client, "/api/companies", '{"name": "Invasor"}', Origin="http://evil.example"
+    )
+    assert response.status_code == 403
+    null_origin = post_raw(client, "/api/companies", '{"name": "Invasor"}', Origin="null")
+    assert null_origin.status_code == 403
+    assert client.get("/api/companies").json()["companies"] == []
+
+
+def test_sem_sec_fetch_site_origin_do_proprio_servidor_passa(client):
+    response = post_raw(
+        client, "/api/companies", '{"name": "Cliente"}', Origin="http://testserver"
     )
     assert response.status_code == 201
 
