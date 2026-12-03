@@ -3522,29 +3522,35 @@ function App() {
 
         {module === 'financeiro' && (
           <>
-            <nav className="finance-tabs" aria-label="Visões financeiras">
+            <div className="segmented subnav" role="tablist" aria-label="Visões financeiras">
               <button
+                role="tab"
+                aria-selected={financeView === 'fluxo'}
                 className={financeView === 'fluxo' ? 'active' : undefined}
                 onClick={() => setFinanceView('fluxo')}
               >
-                <Icon name="arrow" size={13} />
                 Fluxo de caixa
+                <em>{cashMovements.length}</em>
               </button>
               <button
+                role="tab"
+                aria-selected={financeView === 'cobrancas'}
                 className={financeView === 'cobrancas' ? 'active' : undefined}
                 onClick={() => setFinanceView('cobrancas')}
               >
-                <Icon name="list" size={13} />
                 Cobranças (faturas)
+                <em>{invoices.length}</em>
               </button>
               <button
+                role="tab"
+                aria-selected={financeView === 'contas'}
                 className={financeView === 'contas' ? 'active' : undefined}
                 onClick={() => setFinanceView('contas')}
               >
-                <Icon name="cube" size={13} />
                 Contas
+                <em>{cashAccounts.length}</em>
               </button>
-            </nav>
+            </div>
 
             {/* ==================== FLUXO DE CAIXA (unificado) ==================== */}
             {financeView === 'fluxo' && (
