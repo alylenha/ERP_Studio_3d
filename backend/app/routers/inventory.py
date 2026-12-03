@@ -258,8 +258,12 @@ async def delete_material_lot(
     consumed = conn.execute(
         "SELECT 1 FROM production_lot_materials WHERE material_lot_id = ? AND owner_sub = ? "
         "UNION ALL SELECT 1 FROM job_component_consumptions "
+        "WHERE material_lot_id = ? AND owner_sub = ? "
+        # Filamento baixado por job concluído: apagar o lote deixaria o razão
+        # sem origem e, ao reabrir o job, as gramas voltariam ao estoque sem lote.
+        "UNION ALL SELECT 1 FROM production_logs "
         "WHERE material_lot_id = ? AND owner_sub = ? LIMIT 1",
-        (lot_id, owner, lot_id, owner),
+        (lot_id, owner, lot_id, owner, lot_id, owner),
     ).fetchone()
     if consumed:
         return error(
