@@ -308,7 +308,11 @@ function jobStatus(status: string) {
 }
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(url, init)
+  // O backend exige Content-Type JSON em gravações com corpo (proteção CSRF).
+  const headers = new Headers(init?.headers)
+  if (typeof init?.body === 'string' && !headers.has('Content-Type'))
+    headers.set('Content-Type', 'application/json')
+  const response = await fetch(url, { ...init, headers })
   let body: T & { error?: string }
   try {
     body = (await response.json()) as T & { error?: string }
