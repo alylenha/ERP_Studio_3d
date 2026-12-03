@@ -10,9 +10,9 @@ from fastapi.responses import JSONResponse
 
 from ..auth import current_user
 from ..db import db_dep
-from ..stages import CRM_STAGE_KEYS
+from ..stages import CRM_STAGE_KEYS, stage_label
 from ._common import confirmed, error, json_body, new_id, now_ms, num, text
-from .jobs import copy_product_checklist
+from .jobs import copy_product_checklist, remove_job
 
 router = APIRouter()
 
@@ -26,6 +26,13 @@ QUOTE_ITEM_COLUMNS = (
 )
 
 QUOTE_STATUSES = ["draft", "sent", "rejected", "expired", "cancelled"]
+
+# Fases do CRM em que o orçamento tem (ou já teve) job na produção.
+PRODUCTION_CRM_STAGES = ("producing", "billed")
+# Voltar para uma destas fases (ou perder o negócio) tira o job da produção.
+PRE_PRODUCTION_CRM_STAGES = ("contact", "budget", "negotiation", "closed", "lost")
+# Código do 409 que pede confirmação para tirar um job já iniciado.
+JOB_REMOVAL_CODE = "production_job_started"
 
 
 def map_quote(row: sqlite3.Row) -> dict:
@@ -123,8 +130,9 @@ def open_production_card(
     """Orçamento que entra em produção abre um card na primeira fase da linha.
 
     O card nasce em "Pendentes" com o total vendido e os itens do orçamento.
-    Cada orçamento tem no máximo um card: se o negócio sair de "Produzindo" e
-    voltar depois, o card que já existe é mantido.
+    Cada orçamento tem no máximo um card. Se o negócio voltar para uma fase
+    anterior, o card sai da produção (veja `production_jobs_to_remove`); ao
+    voltar para "Produzindo", nasce um card novo em "Pendentes".
     """
     existing = conn.execute(
         "SELECT id FROM print_jobs WHERE owner_sub = ? AND quote_id = ? LIMIT 1",
@@ -190,6 +198,64 @@ def open_production_card(
         "entered_at, created_at) VALUES (?, ?, ?, NULL, 'pending', ?, ?)",
         (new_id(), owner, job_id, now, now),
     )
+
+
+def production_jobs_to_remove(
+    conn: sqlite3.Connection, owner: str, quote_id: str
+) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT id, name, stage, status FROM print_jobs WHERE owner_sub = ? AND quote_id = ? "
+        "ORDER BY created_at ASC",
+        (owner, quote_id),
+    ).fetchall()
+
+
+def job_removal_warning(
+    conn: sqlite3.Connection, owner: str, quote: sqlite3.Row, jobs: list[sqlite3.Row]
+) -> str:
+    """Texto da confirmação: o que se perde ao tirar jobs já iniciados."""
+    lines: list[str] = []
+    for job in jobs:
+        stage = job["stage"] or "pending"
+        lines.append(f'O job "{job["name"]}" já está em {stage_label(stage)}.')
+    ids = [job["id"] for job in jobs]
+    marks = ", ".join("?" for _ in ids)
+    grams = conn.execute(
+        f"SELECT COALESCE(SUM(weight_used), 0) FROM production_logs "
+        f"WHERE owner_sub = ? AND material_lot_id IS NOT NULL AND print_job_id IN ({marks})",
+        (owner, *ids),
+    ).fetchone()[0]
+    components = conn.execute(
+        f"SELECT COUNT(*) FROM job_component_consumptions "
+        f"WHERE owner_sub = ? AND material_lot_id IS NOT NULL AND print_job_id IN ({marks})",
+        (owner, *ids),
+    ).fetchone()[0]
+    failures = conn.execute(
+        f"SELECT COUNT(*) FROM nonconformances WHERE owner_sub = ? AND print_job_id IN ({marks})",
+        (owner, *ids),
+    ).fetchone()[0]
+    lines.append("")
+    lines.append(
+        f"Voltar o orçamento {quote['number']} tira o job da produção e apaga o checklist "
+        "e o histórico de fases dele."
+    )
+    if grams > 0 or components > 0:
+        returned = []
+        if grams > 0:
+            returned.append(f"{float(grams):g} g de filamento")
+        if components > 0:
+            returned.append("os agregados baixados")
+        lines.append(
+            f"A baixa de estoque é desfeita: {' e '.join(returned)} voltam ao estoque. "
+            "Se o material foi mesmo gasto, registre uma falha na Qualidade."
+        )
+    if failures:
+        lines.append(
+            f"{failures} registro(s) de falha continuam na Qualidade, sem o vínculo com o job."
+        )
+    lines.append("")
+    lines.append("Deseja continuar?")
+    return "\n".join(lines)
 
 
 @router.get("/api/quotes")
@@ -402,6 +468,30 @@ async def update_quote(
         values.extend([subtotal, subtotal])
     if not updates:
         return error("Nenhuma alteração informada.")
+    # Orçamento que volta de "Produzindo"/"Finalizado" para uma fase anterior
+    # (ou é perdido) tira o job da produção. Job ainda em "Pendentes" sai sem
+    # perguntar; job já iniciado exige confirmação explícita do usuário.
+    next_stage = values[updates.index("crm_stage = ?")] if "crm_stage = ?" in updates else None
+    jobs_to_remove: list[sqlite3.Row] = []
+    if (
+        next_stage in PRE_PRODUCTION_CRM_STAGES
+        and quote["crm_stage"] in PRODUCTION_CRM_STAGES
+    ):
+        jobs_to_remove = production_jobs_to_remove(conn, owner, quote_id)
+        started = [job for job in jobs_to_remove if (job["stage"] or "pending") != "pending"]
+        if started and body.get("remove_production_job") is not True:
+            warning = job_removal_warning(conn, owner, quote, started)
+            # Nada é gravado sem a confirmação (nem os itens editados acima).
+            conn.rollback()
+            return JSONResponse(
+                {
+                    "error": "O job deste orçamento já começou a produção. "
+                    "Confirme para tirá-lo da fila.",
+                    "code": JOB_REMOVAL_CODE,
+                    "confirm": warning,
+                },
+                status_code=409,
+            )
     updates.append("updated_at = ?")
     values.extend([now, quote_id, owner])
     conn.execute(
@@ -413,7 +503,9 @@ async def update_quote(
     # Entrar em produção coloca o trabalho na primeira coluna da linha de produção.
     if row["crm_stage"] == "producing" and quote["crm_stage"] != "producing":
         open_production_card(conn, owner, row, now)
-    return {"quote": map_quote(row)}
+    for job in jobs_to_remove:
+        remove_job(conn, owner, job["id"], now)
+    return {"quote": map_quote(row), "removedJobs": [job["id"] for job in jobs_to_remove]}
 
 
 # ------------------------------------------------------ anotações de contato

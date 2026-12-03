@@ -308,6 +308,17 @@ function jobStatus(status: string) {
   return { label: 'Na fila', tone: 'draft' }
 }
 
+// Erro de requisição com o status e o corpo da resposta (ex.: 409 que pede confirmação).
+class RequestError extends Error {
+  status: number
+  data: Record<string, unknown>
+  constructor(message: string, status: number, data: Record<string, unknown>) {
+    super(message)
+    this.status = status
+    this.data = data
+  }
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   // O backend exige Content-Type JSON em gravações com corpo (proteção CSRF).
   const headers = new Headers(init?.headers)
@@ -322,8 +333,40 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
       error?: string
     }
   }
-  if (!response.ok) throw new Error(body.error || 'A requisição falhou. Tente novamente.')
+  if (!response.ok)
+    throw new RequestError(
+      body.error || 'A requisição falhou. Tente novamente.',
+      response.status,
+      body as Record<string, unknown>,
+    )
   return body
+}
+
+// Orçamento que volta de "Produzindo" tira o job da produção. Se o job já
+// começou, o servidor responde 409 com o impacto; o usuário confirma e o
+// pedido é refeito com `remove_production_job`. Retorna false se desistir.
+async function patchQuote(quoteId: string, payload: Record<string, unknown>): Promise<boolean> {
+  const send = (extra: Record<string, unknown> = {}) =>
+    request(`/api/quotes/${quoteId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...payload, ...extra }),
+    })
+  try {
+    await send()
+    return true
+  } catch (reason) {
+    if (
+      !(reason instanceof RequestError) ||
+      reason.status !== 409 ||
+      reason.data.code !== 'production_job_started'
+    )
+      throw reason
+    const message = typeof reason.data.confirm === 'string' ? reason.data.confirm : reason.message
+    if (!window.confirm(message)) return false
+    await send({ remove_production_job: true })
+    return true
+  }
 }
 
 function MiniBars({ values }: { values: number[] }) {
@@ -2338,7 +2381,7 @@ function App() {
   )
   const pipeline = openCrmQuotes.reduce((sum, quote) => sum + quote.total, 0)
 
-  // Troca de coluna livre: sem confirmação e sem restrição de destino.
+  // Troca de coluna livre; só pede confirmação ao tirar da produção um job já iniciado.
   async function moveQuoteStage(quoteId: string, targetStage: string) {
     if (!isCrmStage(targetStage) || busy) return
     const quote = quotes.find((item) => item.id === quoteId)
@@ -2347,12 +2390,7 @@ function App() {
     setBusy(true)
     setError('')
     try {
-      await request(`/api/quotes/${quote.id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ crm_stage: targetStage }),
-      })
-      await loadAll()
+      if (await patchQuote(quote.id, { crm_stage: targetStage })) await loadAll()
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Não foi possível mover o orçamento.')
     } finally {
@@ -2763,13 +2801,9 @@ function App() {
     setBusy(true)
     setError('')
     try {
-      // O servidor ajusta a coluna conforme o status, sem confirmação.
-      await request(`/api/quotes/${quote.id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status }),
-      })
-      await loadAll()
+      // O servidor ajusta a coluna conforme o status; cancelar um orçamento em
+      // produção pode pedir confirmação para tirar o job da fila.
+      if (await patchQuote(quote.id, { status })) await loadAll()
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Não foi possível atualizar o orçamento.')
     } finally {

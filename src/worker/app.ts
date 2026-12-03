@@ -1372,19 +1372,22 @@ export function createApp(authenticate: Authenticate = currentUser) {
     const db = c.get('db')
     const owner = c.get('user').sub
     const id = c.req.param('id')
-    // Devolve filamento e agregados antes de apagar o job.
-    const now = Date.now()
+    await removeJob(db, owner, id, Date.now())
+    return c.json({ ok: true })
+  })
+
+  // Apaga o job: devolve filamento e agregados antes de apagar. O job é dono
+  // da ficha de agregados, do checklist e do histórico de fases.
+  async function removeJob(db: D1Database, owner: string, id: string, now: number) {
     await releaseJobUsage(db, owner, id, now)
     await releaseJobComponentUsage(db, owner, id, now)
-    // The job owns its checklist snapshot, BOM and stage history.
     await db.batch([
       db.prepare('DELETE FROM job_components WHERE print_job_id = ? AND owner_sub = ?').bind(id, owner),
       db.prepare('DELETE FROM job_checklist_items WHERE print_job_id = ? AND owner_sub = ?').bind(id, owner),
       db.prepare('DELETE FROM job_stage_events WHERE print_job_id = ? AND owner_sub = ?').bind(id, owner),
       db.prepare('DELETE FROM print_jobs WHERE id = ? AND owner_sub = ?').bind(id, owner),
     ])
-    return c.json({ ok: true })
-  })
+  }
 
   app.delete('/api/production-logs/:id', async (c) => {
     await c.get('db').prepare('DELETE FROM production_logs WHERE id = ? AND owner_sub = ?').bind(c.req.param('id'), c.get('user').sub).run()
@@ -3106,10 +3109,59 @@ export function createApp(authenticate: Authenticate = currentUser) {
     if (statements.length) await db.batch(statements)
   }
 
+  // Fases do CRM em que o orçamento tem job na produção, e fases anteriores
+  // (ou "Perdido") que tiram o job da fila.
+  const productionCrmStages = ['producing', 'billed']
+  const preProductionCrmStages = ['contact', 'budget', 'negotiation', 'closed', 'lost']
+
+  // Texto da confirmação: o que se perde ao tirar jobs já iniciados.
+  async function jobRemovalWarning(
+    db: D1Database,
+    owner: string,
+    quoteNumber: string,
+    jobs: { id: string; name: string; stage: string | null }[],
+  ) {
+    const lines = jobs.map((job) => `O job "${job.name}" já está em ${stageLabel(job.stage || 'pending')}.`)
+    const marks = jobs.map(() => '?').join(', ')
+    const ids = jobs.map((job) => job.id)
+    const grams =
+      (
+        await db
+          .prepare(
+            `SELECT COALESCE(SUM(weight_used), 0) AS total FROM production_logs WHERE owner_sub = ? AND material_lot_id IS NOT NULL AND print_job_id IN (${marks})`,
+          )
+          .bind(owner, ...ids)
+          .first<{ total: number }>()
+      )?.total ?? 0
+    const components =
+      (
+        await db
+          .prepare(
+            `SELECT COUNT(*) AS total FROM job_component_consumptions WHERE owner_sub = ? AND material_lot_id IS NOT NULL AND print_job_id IN (${marks})`,
+          )
+          .bind(owner, ...ids)
+          .first<{ total: number }>()
+      )?.total ?? 0
+    lines.push(
+      '',
+      `Voltar o orçamento ${quoteNumber} tira o job da produção e apaga o checklist e o histórico de fases dele.`,
+    )
+    if (grams > 0 || components > 0) {
+      const returned: string[] = []
+      if (grams > 0) returned.push(`${Number(grams)} g de filamento`)
+      if (components > 0) returned.push('os agregados baixados')
+      lines.push(
+        `A baixa de estoque é desfeita: ${returned.join(' e ')} voltam ao estoque. Se o material foi mesmo gasto, registre uma falha.`,
+      )
+    }
+    lines.push('', 'Deseja continuar?')
+    return lines.join('\n')
+  }
+
   // Orçamento que entra em produção abre um card na primeira fase da linha.
   // O card nasce em "Pendentes" com o total vendido e os itens do orçamento.
-  // Cada orçamento tem no máximo um card: se o negócio sair de "Produzindo" e
-  // voltar depois, o card que já existe é mantido.
+  // Cada orçamento tem no máximo um card. Se o negócio voltar para uma fase
+  // anterior, o card sai da produção; ao voltar para "Produzindo", nasce outro.
   async function openProductionCard(db: D1Database, owner: string, quote: QuoteRow, now: number) {
     const existing = await db
       .prepare('SELECT id FROM print_jobs WHERE owner_sub = ? AND quote_id = ? LIMIT 1')
@@ -4026,7 +4078,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
       values.push(body.status)
     }
     if (body.crm_stage !== undefined) {
-      // Movimentação livre entre colunas: sem confirmação e sem restrições.
+      // Movimentação livre entre colunas (tirar job iniciado da produção pede confirmação).
       if (!quoteCrmStages.includes(body.crm_stage))
         return c.json({ error: 'Fase do CRM inválida.' }, 400)
       updates.push('crm_stage = ?')
@@ -4126,6 +4178,33 @@ export function createApp(authenticate: Authenticate = currentUser) {
       values.push(subtotal, subtotal)
     }
     if (!updates.length) return c.json({ error: 'Nenhuma alteração informada.' }, 400)
+    // Orçamento que volta de "Produzindo"/"Finalizado" para uma fase anterior
+    // (ou é perdido) tira o job da produção. Job ainda em "Pendentes" sai sem
+    // perguntar; job já iniciado exige confirmação explícita do usuário.
+    const stageIndex = updates.indexOf('crm_stage = ?')
+    const nextStage = stageIndex >= 0 ? values[stageIndex] : null
+    let jobsToRemove: { id: string; name: string; stage: string | null }[] = []
+    if (preProductionCrmStages.includes(nextStage) && productionCrmStages.includes(quote.crm_stage)) {
+      jobsToRemove =
+        (
+          await db
+            .prepare(
+              'SELECT id, name, stage FROM print_jobs WHERE owner_sub = ? AND quote_id = ? ORDER BY created_at ASC',
+            )
+            .bind(owner, id)
+            .all<{ id: string; name: string; stage: string | null }>()
+        ).results ?? []
+      const started = jobsToRemove.filter((job) => (job.stage || 'pending') !== 'pending')
+      if (started.length && body.remove_production_job !== true)
+        return c.json(
+          {
+            error: 'O job deste orçamento já começou a produção. Confirme para tirá-lo da fila.',
+            code: 'production_job_started',
+            confirm: await jobRemovalWarning(db, owner, quote.number, started),
+          },
+          409,
+        )
+    }
     updates.push('updated_at = ?')
     values.push(now, id, owner)
     statements.push(
@@ -4143,7 +4222,8 @@ export function createApp(authenticate: Authenticate = currentUser) {
     // Entrar em produção coloca o trabalho na primeira coluna da linha de produção.
     if (row.crm_stage === 'producing' && quote.crm_stage !== 'producing')
       await openProductionCard(db, owner, row, now)
-    return c.json({ quote: mapQuote(row) })
+    for (const job of jobsToRemove) await removeJob(db, owner, job.id, now)
+    return c.json({ quote: mapQuote(row), removedJobs: jobsToRemove.map((job) => job.id) })
   })
 
   app.delete('/api/quotes/:id', async (c) => {

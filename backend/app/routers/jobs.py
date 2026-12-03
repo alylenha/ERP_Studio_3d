@@ -460,14 +460,17 @@ async def move_job_stage(
     return {"ok": True, "stage": stage, "status": status, "completedAt": completed_at, "moved": True}
 
 
-@router.delete("/api/print-jobs/{job_id}")
-def delete_job(
-    job_id: str,
-    conn: sqlite3.Connection = Depends(db_dep),
-    user: dict = Depends(current_user),
-):
-    owner = user["sub"]
-    now = now_ms()
+def remove_job(conn: sqlite3.Connection, owner: str, job_id: str, now: int) -> None:
+    """Apaga o job: devolve filamento e agregados e mantém as falhas registradas.
+
+    O job é dono da ficha de agregados, do checklist e do histórico de fases.
+    As não conformidades (RNC) são histórico de qualidade e o refugo delas fica
+    ligado à própria RNC; por isso continuam, só sem o vínculo com o job (o nome
+    do job vai para o detalhe, para não perder a rastreabilidade).
+    """
+    job = conn.execute(
+        "SELECT name FROM print_jobs WHERE id = ? AND owner_sub = ?", (job_id, owner)
+    ).fetchone()
     release_job_usage(conn, owner, job_id, now)
     release_job_component_usage(conn, owner, job_id, now)
     conn.execute(
@@ -479,7 +482,24 @@ def delete_job(
     conn.execute(
         "DELETE FROM job_stage_events WHERE print_job_id = ? AND owner_sub = ?", (job_id, owner)
     )
+    note = f"Job removido: {job['name']}" if job is not None else "Job removido"
+    conn.execute(
+        "UPDATE nonconformances SET print_job_id = NULL, "
+        "details = SUBSTR(CASE WHEN details IS NULL OR details = '' THEN ? "
+        "ELSE details || char(10) || ? END, 1, 2000), updated_at = ? "
+        "WHERE print_job_id = ? AND owner_sub = ?",
+        (note, note, now, job_id, owner),
+    )
     conn.execute("DELETE FROM print_jobs WHERE id = ? AND owner_sub = ?", (job_id, owner))
+
+
+@router.delete("/api/print-jobs/{job_id}")
+def delete_job(
+    job_id: str,
+    conn: sqlite3.Connection = Depends(db_dep),
+    user: dict = Depends(current_user),
+):
+    remove_job(conn, user["sub"], job_id, now_ms())
     return {"ok": True}
 
 
