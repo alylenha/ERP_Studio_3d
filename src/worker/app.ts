@@ -4083,7 +4083,8 @@ export function createApp(authenticate: Authenticate = currentUser) {
         return c.json({ error: 'Fase do CRM inválida.' }, 400)
       updates.push('crm_stage = ?')
       values.push(body.crm_stage)
-    } else if (body.status === 'sent') {
+    } else if (body.status === 'sent' && !['producing', 'billed'].includes(quote.crm_stage)) {
+      // Reenviar a proposta de um orçamento em produção não tira o job da fila.
       updates.push('crm_stage = ?')
       values.push('budget')
     } else if (['rejected', 'expired', 'cancelled'].includes(body.status)) {

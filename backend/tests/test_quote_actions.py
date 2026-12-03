@@ -240,6 +240,14 @@ def test_cancel_with_started_job_rolls_back_without_confirmation(client, company
     assert saved["total"] == 100.0
 
 
+def test_resending_a_producing_quote_keeps_the_job(client, company):
+    quote, job = producing_job(client, company)
+    response = client.patch(f"/api/quotes/{quote['id']}", json={"status": "sent"})
+    assert response.status_code == 200, response.text
+    assert response.json()["quote"]["crmStage"] == "producing"
+    assert len(client.get("/api/print-jobs").json()["print_jobs"]) == 1
+
+
 def test_moving_forward_to_billed_keeps_the_job(client, company):
     quote, job = producing_job(client, company)
     response = client.patch(f"/api/quotes/{quote['id']}", json={"crm_stage": "billed"})

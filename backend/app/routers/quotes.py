@@ -414,8 +414,9 @@ async def update_quote(
             return error("Fase do CRM inválida.")
         updates.append("crm_stage = ?")
         values.append(body.get("crm_stage"))
-    elif body.get("status") == "sent":
-        # Enviar a proposta coloca o negocio na fase de orcamento.
+    elif body.get("status") == "sent" and quote["crm_stage"] not in PRODUCTION_CRM_STAGES:
+        # Enviar a proposta coloca o negocio na fase de orcamento (reenviar a
+        # proposta de um orçamento em produção não tira o job da fila).
         updates.append("crm_stage = ?")
         values.append("budget")
     elif body.get("status") in ("rejected", "expired", "cancelled"):
