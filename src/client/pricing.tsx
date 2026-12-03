@@ -1,0 +1,1032 @@
+import { useMemo, useState, type CSSProperties, type FormEvent } from 'react'
+import type {
+  Material,
+  Product,
+  ProductionLot,
+  ProductionLotMaterial,
+} from '../shared/types'
+
+export type LineItem = {
+  id: string
+  name: string
+  quantity: number
+  unitCost: number
+  /** Item agregado vindo do Estoque: nome e custo ficam travados. */
+  materialId?: string
+  unit?: string
+}
+
+export type PricingInputs = {
+  productionLotId: string
+  /** Filamento escolhido no estoque: vai junto com o produto e com o job. */
+  materialId?: string
+  pieces: number
+  weightG: number
+  purgePct: number
+  manualCostPerKg: number
+  /** Cost of the material already consumed by the linked lot, per piece. */
+  materialPerPiece: number
+  printHours: number
+  powerWatts: number
+  energyTariff: number
+  machineHourCost: number
+  laborRate: number
+  prepMinutes: number
+  finishMinutes: number
+  packingMinutes: number
+  aggregates: LineItem[]
+  finishing: LineItem[]
+  licenseCost: number
+  royaltyPerPiece: number
+  overheadCost: number
+  acquisitionPerPiece: number
+  shippingPerPiece: number
+  taxPct: number
+  platformPct: number
+  platformFixed: number
+  piecesPerOrder: number
+  cardPct: number
+  marginPct: number
+  failurePct: number
+  roundPrice: boolean
+}
+
+export type CostLine = { key: string; label: string; value: number }
+
+export type PricingResult = {
+  pieces: number
+  lines: CostLine[]
+  variablePerPiece: number
+  fixedPerPiece: number
+  costPerPiece: number
+  platformFixedPerPiece: number
+  chargesPct: number
+  breakEvenPrice: number
+  suggestedPrice: number
+  profitPerPiece: number
+  effectiveMarginPct: number
+  lotCost: number
+  lotRevenue: number
+  lotProfit: number
+  invalidPct: boolean
+}
+
+// Sem exemplos fixos: custo fantasma não deve entrar no preço. Os agregados
+// vêm do Estoque ou são digitados manualmente pelo usuário.
+const DEFAULT_AGGREGATES: LineItem[] = []
+
+const DEFAULT_FINISHING: LineItem[] = [
+  { id: 'f1', name: 'Lixa / massa', quantity: 1, unitCost: 0.15 },
+  { id: 'f2', name: 'Caixa e etiqueta', quantity: 1, unitCost: 0.5 },
+]
+
+export const DEFAULT_PRICING_INPUTS: PricingInputs = {
+  productionLotId: '',
+  pieces: 10,
+  weightG: 45,
+  purgePct: 8,
+  manualCostPerKg: 110,
+  materialPerPiece: 0,
+  printHours: 3,
+  powerWatts: 120,
+  energyTariff: 0.95,
+  machineHourCost: 1,
+  laborRate: 40,
+  prepMinutes: 10,
+  finishMinutes: 6,
+  packingMinutes: 3,
+  aggregates: DEFAULT_AGGREGATES,
+  finishing: DEFAULT_FINISHING,
+  licenseCost: 0,
+  royaltyPerPiece: 0,
+  overheadCost: 0,
+  acquisitionPerPiece: 0,
+  shippingPerPiece: 0,
+  taxPct: 6,
+  platformPct: 14,
+  platformFixed: 4,
+  piecesPerOrder: 1,
+  cardPct: 0,
+  marginPct: 30,
+  failurePct: 5,
+  roundPrice: true,
+}
+
+const positive = (value: number) => (Number.isFinite(value) && value > 0 ? value : 0)
+const clampPct = (value: number) => Math.min(Math.max(Number.isFinite(value) ? value : 0, 0), 100)
+
+/**
+ * Pure pricing engine. Every monetary input is in BRL, weights in grams and
+ * time in hours/minutes. Percent charges are applied on the sale price, so the
+ * price is a gross-up, not a markup over the cost.
+ */
+export function computePricing(inputs: PricingInputs): PricingResult {
+  const pieces = positive(inputs.pieces) || 1
+  const manualMaterial =
+    (positive(inputs.weightG) / 1000) *
+    positive(inputs.manualCostPerKg) *
+    (1 + positive(inputs.purgePct) / 100)
+  const material = positive(inputs.materialPerPiece) || manualMaterial
+  const energy = positive(inputs.printHours) * (positive(inputs.powerWatts) / 1000) * positive(inputs.energyTariff)
+  const machine = positive(inputs.printHours) * positive(inputs.machineHourCost)
+  const labor =
+    ((positive(inputs.prepMinutes) + positive(inputs.finishMinutes) + positive(inputs.packingMinutes)) / 60) *
+    positive(inputs.laborRate)
+  const aggregateCost = inputs.aggregates.reduce(
+    (sum, item) => sum + positive(item.quantity) * positive(item.unitCost),
+    0,
+  )
+  const finishingCost = inputs.finishing.reduce(
+    (sum, item) => sum + positive(item.quantity) * positive(item.unitCost),
+    0,
+  )
+  const shipping = positive(inputs.shippingPerPiece)
+  const baseVariable = material + energy + machine + labor + aggregateCost + finishingCost + shipping
+  const failureFactor = 1 + positive(inputs.failurePct) / 100
+  const failureCost = baseVariable * (failureFactor - 1)
+  const variablePerPiece = baseVariable + failureCost
+
+  const license = positive(inputs.licenseCost) / pieces
+  const overhead = positive(inputs.overheadCost) / pieces
+  const royalty = positive(inputs.royaltyPerPiece)
+  const acquisition = positive(inputs.acquisitionPerPiece)
+  const fixedPerPiece = license + overhead + royalty + acquisition
+  const costPerPiece = variablePerPiece + fixedPerPiece
+
+  const piecesPerOrder = positive(inputs.piecesPerOrder) || 1
+  const platformFixedPerPiece = positive(inputs.platformFixed) / piecesPerOrder
+  const chargesPct = clampPct(inputs.taxPct) + clampPct(inputs.platformPct) + clampPct(inputs.cardPct)
+  const marginPct = Math.max(Number.isFinite(inputs.marginPct) ? inputs.marginPct : 0, 0)
+  const breakEvenDenominator = 1 - chargesPct / 100
+  const denominator = breakEvenDenominator - marginPct / 100
+  const invalidPct = denominator <= 0.01
+  const breakEvenPrice =
+    breakEvenDenominator <= 0.01 ? 0 : (costPerPiece + platformFixedPerPiece) / breakEvenDenominator
+  const rawPrice = invalidPct ? 0 : (costPerPiece + platformFixedPerPiece) / denominator
+  const suggestedPrice = inputs.roundPrice && rawPrice > 0 ? Math.ceil(rawPrice * 2) / 2 : rawPrice
+  const charges = (suggestedPrice * chargesPct) / 100 + platformFixedPerPiece
+  const profitPerPiece = suggestedPrice - charges - costPerPiece
+  const effectiveMarginPct = suggestedPrice > 0 ? (profitPerPiece / suggestedPrice) * 100 : 0
+
+  const lines: CostLine[] = [
+    { key: 'material', label: 'Material', value: material },
+    { key: 'energy', label: 'Energia elétrica', value: energy },
+    { key: 'machine', label: 'Depreciação e manutenção', value: machine },
+    { key: 'labor', label: 'Hora homem', value: labor },
+    { key: 'aggregates', label: 'Insumos agregados', value: aggregateCost },
+    { key: 'finishing', label: 'Acabamento e embalagem', value: finishingCost },
+    { key: 'shipping', label: 'Frete', value: shipping },
+    { key: 'failure', label: 'Refugo / falha', value: failureCost },
+    { key: 'license', label: 'Licença / arquivo', value: license },
+    { key: 'overhead', label: 'Overhead fixo', value: overhead },
+    { key: 'royalty', label: 'Royalty', value: royalty },
+    { key: 'acquisition', label: 'Aquisição de cliente', value: acquisition },
+  ].filter((line) => line.value > 0)
+
+  return {
+    pieces,
+    lines,
+    variablePerPiece,
+    fixedPerPiece,
+    costPerPiece,
+    platformFixedPerPiece,
+    chargesPct,
+    breakEvenPrice,
+    suggestedPrice,
+    profitPerPiece,
+    effectiveMarginPct,
+    lotCost: costPerPiece * pieces,
+    lotRevenue: suggestedPrice * pieces,
+    lotProfit: profitPerPiece * pieces,
+    invalidPct,
+  }
+}
+
+const brl = (value: number) =>
+  new Intl.NumberFormat('pt-BR', {
+    style: 'currency',
+    currency: 'BRL',
+    maximumFractionDigits: 2,
+  }).format(Number.isFinite(value) ? value : 0)
+
+const parseNumber = (raw: string) => {
+  const cleaned = raw.includes(',') ? raw.replace(/\./g, '').replace(',', '.') : raw
+  const parsed = Number(cleaned)
+  return Number.isFinite(parsed) ? parsed : 0
+}
+
+export type SaveProductPayload = {
+  name: string
+  sku: string
+  description: string
+  versionLabel: string
+  versionNotes: string
+  inputs: PricingInputs
+  result: PricingResult
+}
+
+/**
+ * Numeric inputs keep what was typed while focused, so a half-typed "1,4" is
+ * not rounded away before the user reaches the cents. The number is committed
+ * on every keystroke (parsed with either comma or dot) and reformatted on blur.
+ */
+const formatNumber = (value: number, decimals?: number) => {
+  const safe = Number.isFinite(value) ? value : 0
+  if (decimals) return safe.toFixed(decimals).replace('.', ',')
+  return String(Math.round(safe * 10000) / 10000).replace('.', ',')
+}
+
+function DraftNumberInput({
+  value,
+  onChange,
+  decimals,
+  className,
+  ariaLabel,
+}: {
+  value: number
+  onChange: (value: number) => void
+  decimals?: number
+  className?: string
+  ariaLabel?: string
+}) {
+  const [draft, setDraft] = useState<string | null>(null)
+  return (
+    <input
+      type="text"
+      inputMode="decimal"
+      className={className}
+      aria-label={ariaLabel}
+      value={draft ?? formatNumber(value, decimals)}
+      onChange={(event) => {
+        const text = event.target.value
+        setDraft(text)
+        onChange(parseNumber(text))
+      }}
+      onFocus={() => setDraft(formatNumber(value, decimals))}
+      onBlur={() => setDraft(null)}
+    />
+  )
+}
+
+function NumberField({
+  label,
+  value,
+  onChange,
+  suffix,
+}: {
+  label: string
+  value: number
+  onChange: (value: number) => void
+  suffix?: string
+}) {
+  // Money fields keep two decimals; the others only show what they need.
+  const decimals = suffix?.startsWith('R$') ? 2 : undefined
+  return (
+    <label className="calc-field">
+      <span>{label}</span>
+      <span className="calc-input">
+        <DraftNumberInput value={value} onChange={onChange} decimals={decimals} />
+        {suffix && <em>{suffix}</em>}
+      </span>
+    </label>
+  )
+}
+
+/**
+ * Time fields accept either a decimal (3,5) or the clock notation used on the
+ * shop floor (3:50). The clock part is always the fraction of the unit written
+ * in the label, so "3:50" reads 3 h 50 min on an hours field and 3 min 50 s on
+ * a minutes field. The stored value is always decimal.
+ */
+const formatClock = (value: number) => {
+  const total = Number.isFinite(value) ? Math.max(value, 0) : 0
+  let whole = Math.floor(total)
+  let rest = Math.round((total - whole) * 60)
+  if (rest === 60) {
+    whole += 1
+    rest = 0
+  }
+  return `${whole}:${String(rest).padStart(2, '0')}`
+}
+
+const parseClock = (raw: string) => {
+  const text = raw.trim()
+  if (!text) return 0
+  if (text.includes(':')) {
+    const [head, tail] = text.split(':')
+    const whole = parseNumber(head)
+    const rest = Math.min(Math.max(parseNumber(tail), 0), 59)
+    return whole + rest / 60
+  }
+  return parseNumber(text)
+}
+
+function TimeField({
+  label,
+  value,
+  unit,
+  onChange,
+}: {
+  label: string
+  value: number
+  unit: 'h' | 'min'
+  onChange: (value: number) => void
+}) {
+  const [draft, setDraft] = useState<string | null>(null)
+  return (
+    <label className="calc-field">
+      <span>{label}</span>
+      <span className="calc-input">
+        <input
+          type="text"
+          value={draft ?? formatClock(value)}
+          placeholder={unit === 'h' ? '3:30' : '10:00'}
+          title={`Aceita ${unit === 'h' ? '3:30 (3 h 30 min)' : '3:50 (3 min 50 s)'} ou decimal`}
+          onChange={(event) => {
+            const text = event.target.value
+            setDraft(text)
+            onChange(parseClock(text))
+          }}
+          onFocus={(event) => {
+            setDraft(formatClock(value))
+            event.currentTarget.select()
+          }}
+          onBlur={() => setDraft(null)}
+        />
+        <em>{unit}</em>
+      </span>
+    </label>
+  )
+}
+
+function LineItemsEditor({
+  title,
+  hint,
+  items,
+  suggestions,
+  onChange,
+}: {
+  title: string
+  hint: string
+  items: LineItem[]
+  suggestions: string[]
+  onChange: (items: LineItem[]) => void
+}) {
+  const update = (id: string, patch: Partial<LineItem>) =>
+    onChange(items.map((item) => (item.id === id ? { ...item, ...patch } : item)))
+  const total = items.reduce((sum, item) => sum + positive(item.quantity) * positive(item.unitCost), 0)
+  return (
+    <div className="calc-lines-editor">
+      <div className="calc-lines-head">
+        <span>{title}</span>
+        <em>{brl(total)} / peça</em>
+      </div>
+      <p className="calc-hint">{hint}</p>
+      {items.map((item) => (
+        <div className="calc-item-row" key={item.id}>
+          {item.materialId ? (
+            <span className="calc-item-static" title={item.name}>
+              {item.name}
+              {item.unit && <small> · {item.unit}</small>}
+            </span>
+          ) : (
+            <input
+              className="calc-item-name"
+              value={item.name}
+              placeholder={suggestions[items.length % suggestions.length] ?? 'Item'}
+              onChange={(event) => update(item.id, { name: event.target.value })}
+              aria-label="Item"
+            />
+          )}
+          <DraftNumberInput
+            className="calc-item-qty"
+            value={item.quantity}
+            onChange={(value) => update(item.id, { quantity: value })}
+            ariaLabel="Quantidade"
+          />
+          {item.materialId ? (
+            <span className="calc-item-static calc-item-static-cost" title="Custo atual do Estoque">
+              {brl(item.unitCost)}
+            </span>
+          ) : (
+            <DraftNumberInput
+              className="calc-item-cost"
+              value={item.unitCost}
+              onChange={(value) => update(item.id, { unitCost: value })}
+              decimals={2}
+              ariaLabel="Custo unitário"
+            />
+          )}
+          <button
+            type="button"
+            className="calc-item-remove"
+            aria-label="Remover item"
+            onClick={() => onChange(items.filter((row) => row.id !== item.id))}
+          >
+            ×
+          </button>
+        </div>
+      ))}
+      <button
+        type="button"
+        className="tiny-btn"
+        onClick={() =>
+          onChange([
+            ...items,
+            { id: `line-${Date.now()}-${items.length}`, name: '', quantity: 1, unitCost: 0 },
+          ])
+        }
+      >
+        + Adicionar item
+      </button>
+    </div>
+  )
+}
+
+export function PricingCalculator({
+  materials,
+  productionLots,
+  consumption,
+  product,
+  initialInputs,
+  onSave,
+}: {
+  materials: Material[]
+  productionLots: ProductionLot[]
+  consumption: ProductionLotMaterial[]
+  product: Product | null
+  initialInputs?: PricingInputs
+  onSave: (payload: SaveProductPayload) => Promise<void>
+}) {
+  const [inputs, setInputs] = useState<PricingInputs>({
+    ...DEFAULT_PRICING_INPUTS,
+    ...(initialInputs ?? {}),
+  })
+  const [name, setName] = useState(product?.name ?? '')
+  const [sku, setSku] = useState(product?.sku ?? '')
+  const [description, setDescription] = useState(product?.description ?? '')
+  const [versionLabel, setVersionLabel] = useState('')
+  const [versionNotes, setVersionNotes] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [message, setMessage] = useState('')
+  const [error, setError] = useState('')
+  // Clicking a color in the composition bar highlights its breakdown row.
+  const [focusedSegment, setFocusedSegment] = useState<string | null>(null)
+
+  const result = useMemo(() => computePricing(inputs), [inputs])
+
+  // The price is split into every cost line, the sale charges and the final
+  // net profit — the same numbers the breakdown below lists.
+  const stackTotal = Math.max(result.suggestedPrice, 0)
+  const stackSegments = useMemo(() => {
+    const palette = [
+      '#7d7bf0',
+      '#4aa8ff',
+      '#39c4d6',
+      '#4ad46a',
+      '#c8a15a',
+      '#ff9f0a',
+      '#ff6482',
+      '#c06ef5',
+      '#6fd7ff',
+      '#a9a3f5',
+      '#5ac8fa',
+      '#ffd60a',
+    ]
+    const rows = result.lines.map((line, index) => ({
+      key: line.key,
+      label: line.label,
+      value: line.value,
+      color: palette[index % palette.length],
+    }))
+    const charges = Math.max(0, stackTotal - result.costPerPiece - result.profitPerPiece)
+    rows.push({ key: 'charges', label: 'Taxas e impostos', value: charges, color: '#9a99b4' })
+    rows.push(
+      result.profitPerPiece >= 0
+        ? { key: 'profit', label: 'Lucro líquido', value: result.profitPerPiece, color: '#2ec27e' }
+        : { key: 'loss', label: 'Prejuízo', value: Math.abs(result.profitPerPiece), color: '#e5484d' },
+    )
+    return rows
+  }, [result, stackTotal])
+
+  const linkedLot = productionLots.find((lot) => lot.id === inputs.productionLotId) ?? null
+  const linkedConsumption = consumption.filter(
+    (row) => row.productionLotId === inputs.productionLotId,
+  )
+  const linkedMaterialTotal = linkedConsumption.reduce((sum, row) => sum + row.total, 0)
+
+  const set = <K extends keyof PricingInputs>(key: K, value: PricingInputs[K]) =>
+    setInputs((previous) => ({ ...previous, [key]: value }))
+
+  function applyLot(lotId: string) {
+    const lot = productionLots.find((item) => item.id === lotId) ?? null
+    const consumed = consumption
+      .filter((row) => row.productionLotId === lotId)
+      .reduce((sum, row) => sum + row.total, 0)
+    setInputs((previous) => ({
+      ...previous,
+      productionLotId: lotId,
+      pieces: lot ? positive(lot.quantityPieces) || previous.pieces : previous.pieces,
+      weightG: lot && lot.pieceWeightG > 0 ? lot.pieceWeightG : previous.weightG,
+      materialPerPiece: lot ? consumed / (positive(lot.quantityPieces) || 1) : 0,
+    }))
+  }
+
+  function applyMaterial(materialId: string) {
+    const material = materials.find((item) => item.id === materialId)
+    if (!material) return
+    // cost per kg, whatever unit the inventory uses
+    const perKg =
+      material.unit === 'g'
+        ? material.costPerUnit * 1000
+        : material.unit === 'un'
+          ? material.costPerUnit
+          : material.costPerUnit
+    setInputs((previous) => ({
+      ...previous,
+      materialId: materialId,
+      manualCostPerKg: perKg,
+      materialPerPiece: 0,
+    }))
+  }
+
+  const aggregateMaterials = materials.filter((material) => material.category === 'aggregate')
+  const availableAggregates = aggregateMaterials.filter(
+    (material) => !inputs.aggregates.some((item) => item.materialId === material.id),
+  )
+
+  function addAggregate(materialId: string) {
+    const material = aggregateMaterials.find((item) => item.id === materialId)
+    if (!material) return
+    set('aggregates', [
+      ...inputs.aggregates,
+      {
+        id: `agg-${material.id}-${Date.now()}`,
+        name: material.name,
+        quantity: 1,
+        unitCost: material.costPerUnit,
+        materialId: material.id,
+        unit: material.unit,
+      },
+    ])
+  }
+
+  async function save(event: FormEvent) {
+    event.preventDefault()
+    if (saving) return
+    if (!product && !name.trim()) {
+      setError('Informe o nome do produto.')
+      return
+    }
+    setSaving(true)
+    setError('')
+    setMessage('')
+    try {
+      await onSave({
+        name: name.trim(),
+        sku: sku.trim(),
+        description: description.trim(),
+        versionLabel: versionLabel.trim(),
+        versionNotes: versionNotes.trim(),
+        inputs,
+        result,
+      })
+      setMessage(product ? 'Nova versão salva.' : 'Produto criado com a primeira versão.')
+      setVersionLabel('')
+      setVersionNotes('')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Não foi possível salvar o produto.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div className="calc">
+      <div className="calc-inputs">
+        <section className="calc-card">
+          <h3>Lote e material</h3>
+          <p className="calc-hint">
+            Vincule um lote de produção do Estoque para usar o custo real do material consumido, ou
+            preencha manualmente.
+          </p>
+          <label className="calc-field">
+            <span>Lote de produção</span>
+            <select value={inputs.productionLotId} onChange={(event) => applyLot(event.target.value)}>
+              <option value="">Sem vínculo (manual)</option>
+              {productionLots.map((lot) => (
+                <option key={lot.id} value={lot.id}>
+                  {lot.code} · {lot.name} · {lot.quantityPieces} peça(s)
+                </option>
+              ))}
+            </select>
+          </label>
+          {linkedLot ? (
+            <p className="calc-chip">
+              {linkedLot.quantityPieces} peça(s) · {linkedLot.pieceWeightG} g/peça · material do lote{' '}
+              <strong>{brl(linkedMaterialTotal)}</strong> ·{' '}
+              <strong>
+                {brl(inputs.materialPerPiece)}/peça
+              </strong>
+            </p>
+          ) : (
+            <>
+              <label className="calc-field">
+                <span>Usar custo do Estoque</span>
+                <select
+                  value={inputs.materialId ?? ''}
+                  onChange={(event) => applyMaterial(event.target.value)}
+                >
+                  <option value="">Escolher material…</option>
+                  {materials
+                    .filter((material) => material.category !== 'aggregate')
+                    .map((material) => (
+                      <option key={material.id} value={material.id}>
+                        {material.name} · {brl(material.costPerUnit)}/{material.unit}
+                      </option>
+                    ))}
+                </select>
+              </label>
+              <div className="calc-grid-2">
+                <NumberField label="Peças no lote" value={inputs.pieces} onChange={(value) => set('pieces', value)} />
+                <NumberField
+                  label="Peso por peça"
+                  value={inputs.weightG}
+                  onChange={(value) => set('weightG', value)}
+                  suffix="g"
+                />
+                <NumberField
+                  label="Filamento"
+                  value={inputs.manualCostPerKg}
+                  onChange={(value) => set('manualCostPerKg', value)}
+                  suffix="R$/kg"
+                />
+                <NumberField
+                  label="Purga / torre"
+                  value={inputs.purgePct}
+                  onChange={(value) => set('purgePct', value)}
+                  suffix="%"
+                />
+              </div>
+            </>
+          )}
+        </section>
+
+        <section className="calc-card">
+          <h3>Máquina e energia</h3>
+          <div className="calc-grid-2">
+            <TimeField
+              label="Tempo de impressão"
+              value={inputs.printHours}
+              unit="h"
+              onChange={(value) => set('printHours', value)}
+            />
+            <NumberField
+              label="Potência média"
+              value={inputs.powerWatts}
+              onChange={(value) => set('powerWatts', value)}
+              suffix="W"
+            />
+            <NumberField
+              label="Tarifa de energia"
+              value={inputs.energyTariff}
+              onChange={(value) => set('energyTariff', value)}
+              suffix="R$/kWh"
+            />
+            <NumberField
+              label="Depreciação e manutenção"
+              value={inputs.machineHourCost}
+              onChange={(value) => set('machineHourCost', value)}
+              suffix="R$/h"
+            />
+          </div>
+        </section>
+
+        <section className="calc-card">
+          <h3>Hora homem</h3>
+          <div className="calc-grid-2">
+            <NumberField
+              label="Valor da hora"
+              value={inputs.laborRate}
+              onChange={(value) => set('laborRate', value)}
+              suffix="R$/h"
+            />
+            <TimeField
+              label="Preparação / fatiamento"
+              value={inputs.prepMinutes}
+              unit="min"
+              onChange={(value) => set('prepMinutes', value)}
+            />
+            <TimeField
+              label="Acabamento (mão de obra)"
+              value={inputs.finishMinutes}
+              unit="min"
+              onChange={(value) => set('finishMinutes', value)}
+            />
+            <TimeField
+              label="Embalagem / expedição"
+              value={inputs.packingMinutes}
+              unit="min"
+              onChange={(value) => set('packingMinutes', value)}
+            />
+          </div>
+        </section>
+
+        <section className="calc-card">
+          <h3>Acabamento e insumos agregados</h3>
+          <LineItemsEditor
+            title="Insumos agregados"
+            hint="Peças compradas que entram no produto: corrente, argola, ímã, base de alumínio."
+            items={inputs.aggregates}
+            suggestions={['Corrente de chaveiro', 'Ímã', 'Parafuso', 'Inserto']}
+            onChange={(items) => set('aggregates', items)}
+          />
+          <div className="calc-stock-picker">
+            <select
+              value=""
+              onChange={(event) => {
+                const materialId = event.target.value
+                if (materialId) addAggregate(materialId)
+              }}
+              aria-label="Adicionar agregado do estoque"
+            >
+              <option value="">Adicionar do estoque…</option>
+              {availableAggregates.map((material) => (
+                <option key={material.id} value={material.id}>
+                  {material.name} · {material.currentStock} {material.unit} ·{' '}
+                  {brl(material.costPerUnit)}/{material.unit}
+                </option>
+              ))}
+            </select>
+            <small>
+              O custo e o nome vêm do Estoque e ficam travados; a baixa acontece ao concluir o job.
+            </small>
+          </div>
+          <LineItemsEditor
+            title="Acabamento e embalagem"
+            hint="Consumíveis de acabamento e expedição por peça."
+            items={inputs.finishing}
+            suggestions={['Primer', 'Tinta', 'Verniz', 'Caixa']}
+            onChange={(items) => set('finishing', items)}
+          />
+        </section>
+
+        <section className="calc-card">
+          <h3>Licença, logística e venda</h3>
+          <div className="calc-grid-2">
+            <NumberField
+              label="Licença do arquivo"
+              value={inputs.licenseCost}
+              onChange={(value) => set('licenseCost', value)}
+              suffix="R$/lote"
+            />
+            <NumberField
+              label="Royalty"
+              value={inputs.royaltyPerPiece}
+              onChange={(value) => set('royaltyPerPiece', value)}
+              suffix="R$/peça"
+            />
+            <NumberField
+              label="Overhead fixo do lote"
+              value={inputs.overheadCost}
+              onChange={(value) => set('overheadCost', value)}
+              suffix="R$/lote"
+            />
+            <NumberField
+              label="Aquisição de cliente"
+              value={inputs.acquisitionPerPiece}
+              onChange={(value) => set('acquisitionPerPiece', value)}
+              suffix="R$/peça"
+            />
+            <NumberField
+              label="Frete subsidiado"
+              value={inputs.shippingPerPiece}
+              onChange={(value) => set('shippingPerPiece', value)}
+              suffix="R$/peça"
+            />
+            <NumberField
+              label="Impostos"
+              value={inputs.taxPct}
+              onChange={(value) => set('taxPct', value)}
+              suffix="%"
+            />
+            <NumberField
+              label="Taxa da plataforma"
+              value={inputs.platformPct}
+              onChange={(value) => set('platformPct', value)}
+              suffix="%"
+            />
+            <NumberField
+              label="Taxa fixa por venda"
+              value={inputs.platformFixed}
+              onChange={(value) => set('platformFixed', value)}
+              suffix="R$"
+            />
+            <NumberField
+              label="Peças por pedido"
+              value={inputs.piecesPerOrder}
+              onChange={(value) => set('piecesPerOrder', value)}
+              suffix="un"
+            />
+            <NumberField
+              label="Antecipação / cartão"
+              value={inputs.cardPct}
+              onChange={(value) => set('cardPct', value)}
+              suffix="%"
+            />
+            <NumberField
+              label="Margem desejada"
+              value={inputs.marginPct}
+              onChange={(value) => set('marginPct', value)}
+              suffix="%"
+            />
+            <NumberField
+              label="Falha / refugo"
+              value={inputs.failurePct}
+              onChange={(value) => set('failurePct', value)}
+              suffix="%"
+            />
+          </div>
+          <label className="calc-check">
+            <input
+              type="checkbox"
+              checked={inputs.roundPrice}
+              onChange={(event) => set('roundPrice', event.target.checked)}
+            />
+            Arredondar o preço para cima em múltiplos de R$ 0,50
+          </label>
+        </section>
+      </div>
+
+      <aside className="calc-summary" aria-label="Resumo da precificação">
+        <div className="calc-summary-head">
+          <span className="kicker">Preço sugerido</span>
+          <strong className="calc-price">{brl(result.suggestedPrice)}</strong>
+          <span className={`calc-margin ${result.profitPerPiece < 0 ? 'neg' : ''}`}>
+            lucro {brl(result.profitPerPiece)} / peça · margem {result.effectiveMarginPct.toFixed(1)}%
+          </span>
+        </div>
+
+        <label className="calc-slider">
+          <span>
+            Margem de lucro desejada
+            <em>{inputs.marginPct.toFixed(1).replace('.', ',')}%</em>
+          </span>
+          <input
+            type="range"
+            min={0}
+            max={85}
+            step={0.5}
+            value={Math.min(Math.max(inputs.marginPct, 0), 85)}
+            style={
+              {
+                '--pct': `${(Math.min(Math.max(inputs.marginPct, 0), 85) / 85) * 100}%`,
+              } as CSSProperties
+            }
+            aria-label="Margem de lucro desejada"
+            onChange={(event) => set('marginPct', Number(event.target.value))}
+          />
+        </label>
+
+        {result.invalidPct && (
+          <p className="calc-alert">
+            Impostos + taxas + margem somam 100% ou mais: não existe preço possível. Reduza os
+            percentuais.
+          </p>
+        )}
+
+        <div className="calc-tiles">
+          <span>
+            <small>Custo por peça</small>
+            <strong>{brl(result.costPerPiece)}</strong>
+          </span>
+          <span>
+            <small>Equilíbrio</small>
+            <strong>{brl(result.breakEvenPrice)}</strong>
+          </span>
+          <span>
+            <small>Taxas + impostos</small>
+            <strong>{result.chargesPct.toFixed(1)}%</strong>
+          </span>
+        </div>
+
+        <div className="calc-stack-block">
+          <div className="calc-lines-head">
+            <span>Composição do preço</span>
+            <em>{brl(result.suggestedPrice)}</em>
+          </div>
+          <div
+            className="calc-stack"
+            role="group"
+            aria-label={`Custos, taxas e lucro somando ${brl(result.suggestedPrice)}`}
+          >
+            {stackSegments.map((segment) => (
+              <button
+                type="button"
+                key={segment.key}
+                className="calc-stack-seg"
+                title={`${segment.label}: ${brl(segment.value)}`}
+                aria-pressed={focusedSegment === segment.key}
+                aria-label={`Destacar ${segment.label}: ${brl(segment.value)}`}
+                onClick={() =>
+                  setFocusedSegment((current) =>
+                    current === segment.key ? null : segment.key,
+                  )
+                }
+                style={{
+                  width: `${stackTotal > 0 ? (segment.value / stackTotal) * 100 : 0}%`,
+                  background: segment.color,
+                }}
+              />
+            ))}
+          </div>
+        </div>
+
+        <ul className="calc-breakdown">
+          {stackSegments.map((segment) => {
+            const share = stackTotal > 0 ? (segment.value / stackTotal) * 100 : 0
+            return (
+              <li
+                key={segment.key}
+                className={focusedSegment === segment.key ? 'is-focused' : undefined}
+              >
+                <span className="calc-line-label">
+                  <i className="calc-dot" style={{ background: segment.color }} aria-hidden="true" />
+                  {segment.label}
+                </span>
+                <span className="calc-line-bar" aria-hidden="true">
+                  <span style={{ width: `${Math.min(share, 100)}%`, background: segment.color }} />
+                </span>
+                <span className="calc-line-value">{brl(segment.value)}</span>
+              </li>
+            )
+          })}
+          {!result.lines.length && <li className="calc-empty">Preencha os custos para ver a composição.</li>}
+        </ul>
+
+        <div className="calc-lot">
+          <span>
+            <small>Lote ({result.pieces} peças)</small>
+            <strong>Custo {brl(result.lotCost)}</strong>
+          </span>
+          <span>
+            <small>Receita</small>
+            <strong>{brl(result.lotRevenue)}</strong>
+          </span>
+          <span>
+            <small>Lucro</small>
+            <strong>{brl(result.lotProfit)}</strong>
+          </span>
+        </div>
+
+        <form className="calc-save" onSubmit={save}>
+          {product ? (
+            <p className="calc-chip">
+              Nova versão de <strong>{product.name}</strong> (v{product.currentVersion} vigente)
+            </p>
+          ) : (
+            <>
+              <label className="calc-field">
+                <span>Nome do produto</span>
+                <input value={name} onChange={(event) => setName(event.target.value)} placeholder="Chaveiro personalizado" />
+              </label>
+              <div className="calc-grid-2">
+                <label className="calc-field">
+                  <span>SKU</span>
+                  <input value={sku} onChange={(event) => setSku(event.target.value)} placeholder="CHV-001" />
+                </label>
+                <label className="calc-field">
+                  <span>Descrição</span>
+                  <input value={description} onChange={(event) => setDescription(event.target.value)} />
+                </label>
+              </div>
+            </>
+          )}
+          <div className="calc-grid-2">
+            <label className="calc-field">
+              <span>Rótulo da versão</span>
+              <input
+                value={versionLabel}
+                onChange={(event) => setVersionLabel(event.target.value)}
+                placeholder="Filamento mais barato"
+              />
+            </label>
+            <label className="calc-field">
+              <span>Observação</span>
+              <input value={versionNotes} onChange={(event) => setVersionNotes(event.target.value)} />
+            </label>
+          </div>
+          {error && (
+            <p className="modal-error" role="alert">
+              {error}
+            </p>
+          )}
+          {message && <p className="modal-hint">{message}</p>}
+          <button type="submit" className="primary" disabled={saving || result.invalidPct}>
+            {saving ? 'Salvando…' : product ? 'Salvar nova versão' : 'Salvar como produto'}
+          </button>
+        </form>
+      </aside>
+    </div>
+  )
+}

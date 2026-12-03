@@ -1,0 +1,249 @@
+"""Conexão SQLite e criação do esquema.
+
+O esquema em `schema.sql` é o mesmo que o Cloudflare D1 usava: mesma estrutura
+de tabelas, mesmos nomes de coluna. Isso mantém o frontend intacto e permite
+trazer os dados existentes via dump SQL.
+"""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+import threading
+from contextlib import contextmanager
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent
+ROOT = BASE_DIR.parents[1]
+SCHEMA_PATH = BASE_DIR / "schema.sql"
+DEFAULT_DB_PATH = BASE_DIR.parent / "data" / "app.db"
+
+_initialized: set[str] = set()
+# O FastAPI atende endpoints síncronos em várias threads; sem esta trava duas
+# requisições simultâneas poderiam rodar o schema ao mesmo tempo no primeiro
+# acesso e disputar o lock do SQLite.
+_init_lock = threading.Lock()
+
+# Filamentos antigos: o custo estava em R$/kg e a convencao agora e R$/g (a
+# mesma dos lotes de compra, com o estoque sempre em gramas). A primeira
+# instrucao converte todos os materiais de uma vez, sem filtrar por nome: a
+# coluna color_hex acabou de ser criada, entao toda linha e antiga. As demais
+# instrucoes so preenchem marca/tipo/acabamento/cor dos nomes conhecidos.
+#
+# Isso roda apenas quando color_hex ainda nao existe (ver _ensure_schema), entao
+# um banco ja migrado nao divide o custo de novo. Como so a primeira instrucao
+# divide o custo, nao ha risco de divisao dupla.
+_FILAMENT_BACKFILL = [
+    "UPDATE materials SET unit = 'g', cost_per_unit = cost_per_unit / 1000.0",
+    "UPDATE materials SET brand = 'MasterPrint', filament_type = 'PETG', finish = 'comum', "
+    "color_name = 'Branco', color_hex = '#F5F2EA' WHERE name = 'PETG - Branco'",
+    "UPDATE materials SET brand = 'MasterPrint', filament_type = 'PETG', finish = 'comum', "
+    "color_name = 'Preto', color_hex = '#1C1C1C' WHERE name = 'PETG Preto'",
+    "UPDATE materials SET brand = 'MasterPrint', filament_type = 'PETG', finish = 'comum', "
+    "color_name = 'Preto', color_hex = '#1C1C1C' WHERE name = 'PETG - Preto - Master Print'",
+    "UPDATE materials SET brand = 'F3D', filament_type = 'PLA', finish = 'comum', "
+    "color_name = 'Rosa Nude', color_hex = '#E8B4B8' WHERE name = 'PLA Rosa Nude'",
+    "UPDATE materials SET brand = 'Pulse', filament_type = 'PLA', finish = 'comum', "
+    "color_name = 'Branco Osso', color_hex = '#EDE6D6' WHERE name = 'A - Branco Osso'",
+    "UPDATE materials SET brand = 'Pulse', filament_type = 'PLA', finish = 'comum', "
+    "color_name = 'Branco Osso', color_hex = '#EDE6D6' WHERE name = 'I - Branco Osso'",
+    "UPDATE materials SET brand = 'Pulse', filament_type = 'PLA', finish = 'madeira', "
+    "color_name = 'Madeira', color_hex = '#A9744F' WHERE name = 'Madeira Leve'",
+    "UPDATE materials SET brand = 'Wilker', filament_type = 'PLA', finish = 'texturizado', "
+    "color_name = 'Marmore', color_hex = '#D9D9D4' "
+    "WHERE name = 'Winkler - PLA Marmore - Testurizado'",
+]
+
+# Colunas criadas depois que a tabela ja existia (mesmas migracoes do Worker).
+# Cada uma roda so quando o PRAGMA table_info mostra que a coluna falta, entao
+# bancos antigos mantem os dados.
+MIGRATIONS = [
+    (
+        "print_jobs",
+        "product_id",
+        "ALTER TABLE print_jobs ADD COLUMN product_id TEXT",
+        [],
+    ),
+    (
+        "print_jobs",
+        "stage",
+        "ALTER TABLE print_jobs ADD COLUMN stage TEXT NOT NULL DEFAULT 'pending'",
+        [
+            "UPDATE print_jobs SET stage = 'done' WHERE status IN "
+            "('completed', 'concluído', 'concluido', 'done')",
+            "UPDATE print_jobs SET stage = 'printing' WHERE status IN "
+            "('printing', 'imprimindo', 'in_progress') AND stage = 'pending'",
+            "CREATE INDEX IF NOT EXISTS print_jobs_stage ON print_jobs(stage)",
+        ],
+    ),
+    (
+        "print_jobs",
+        "quote_id",
+        "ALTER TABLE print_jobs ADD COLUMN quote_id TEXT",
+        [],
+    ),
+    (
+        "quotes",
+        "crm_stage",
+        "ALTER TABLE quotes ADD COLUMN crm_stage TEXT NOT NULL DEFAULT 'budget'",
+        [
+            # Orçamentos já faturados entram direto em "faturado".
+            "UPDATE quotes SET crm_stage = 'billed' WHERE converted_invoice_id IS NOT NULL",
+            # Aprovados sem fatura ficam em "Fechado"; recusados vão para "Perdido".
+            "UPDATE quotes SET crm_stage = 'closed' WHERE status = 'approved' "
+            "AND converted_invoice_id IS NULL",
+            "UPDATE quotes SET crm_stage = 'lost' WHERE status IN "
+            "('rejected', 'expired', 'cancelled') AND converted_invoice_id IS NULL",
+            # Enviados ao cliente ficam em "orçamento".
+            "UPDATE quotes SET crm_stage = 'budget' WHERE status = 'sent' "
+            "AND converted_invoice_id IS NULL",
+            # Rascunhos sao propostas em preparo: ficam em "orcamento".
+            "UPDATE quotes SET crm_stage = 'budget' WHERE status = 'draft' "
+            "AND converted_invoice_id IS NULL",
+            "CREATE INDEX IF NOT EXISTS quotes_crm_stage ON quotes(crm_stage)",
+        ],
+    ),
+    (
+        "print_jobs",
+        "material_id",
+        "ALTER TABLE print_jobs ADD COLUMN material_id TEXT",
+        [],
+    ),
+    (
+        "materials",
+        "brand",
+        "ALTER TABLE materials ADD COLUMN brand TEXT",
+        [],
+    ),
+    (
+        "materials",
+        "filament_type",
+        "ALTER TABLE materials ADD COLUMN filament_type TEXT",
+        [],
+    ),
+    (
+        "materials",
+        "finish",
+        "ALTER TABLE materials ADD COLUMN finish TEXT",
+        [],
+    ),
+    (
+        "materials",
+        "color_name",
+        "ALTER TABLE materials ADD COLUMN color_name TEXT",
+        [],
+    ),
+    (
+        "materials",
+        "spool_weight_g",
+        "ALTER TABLE materials ADD COLUMN spool_weight_g REAL",
+        [],
+    ),
+    (
+        "materials",
+        "color_hex",
+        "ALTER TABLE materials ADD COLUMN color_hex TEXT",
+        _FILAMENT_BACKFILL,
+    ),
+    (
+        # Todo material antigo era filamento: o cadastro só oferecia esse tipo.
+        # Itens agregados novos entram com category = 'aggregate'.
+        "materials",
+        "category",
+        "ALTER TABLE materials ADD COLUMN category TEXT NOT NULL DEFAULT 'filament'",
+        [],
+    ),
+    (
+        "production_logs",
+        "material_lot_id",
+        "ALTER TABLE production_logs ADD COLUMN material_lot_id TEXT",
+        [],
+    ),
+]
+
+
+def db_path() -> Path:
+    """Caminho do banco. Caminhos relativos são resolvidos a partir da raiz."""
+    raw = os.environ.get("APP_DB")
+    path = Path(raw).expanduser() if raw else DEFAULT_DB_PATH
+    if not path.is_absolute():
+        path = ROOT / path
+    return path
+
+
+def _ensure_schema(conn: sqlite3.Connection, key: str) -> None:
+    if key in _initialized:
+        return
+    with _init_lock:
+        if key in _initialized:
+            return
+        conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+        for table, column, sql, after in MIGRATIONS:
+            columns = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+            if column not in columns:
+                conn.execute(sql)
+                for statement in after:
+                    conn.execute(statement)
+        # Índice criado aqui, e não no schema.sql: em bancos antigos a coluna só
+        # existe depois das migrações acima.
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS print_jobs_quote ON print_jobs(owner_sub, quote_id)"
+        )
+        # Saida de material: qual compra (lote) foi consumida por qual job.
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS material_lots_filament "
+            "ON material_lots(owner_sub, material_id, purchased_at)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS production_logs_job "
+            "ON production_logs(owner_sub, print_job_id)"
+        )
+        # Orçamentos antigos criados a partir de prospecção entram em "Em contato".
+        conn.execute("UPDATE quotes SET crm_stage = 'contact' WHERE crm_stage = 'prospecting'")
+        # A aprovação deixou de existir: orçamentos antigos viram "Enviado".
+        conn.execute("UPDATE quotes SET status = 'sent' WHERE status = 'approved'")
+        conn.commit()
+        _initialized.add(key)
+
+
+def connect() -> sqlite3.Connection:
+    path = db_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Cada requisição tem sua própria conexão; o FastAPI pode alternar
+    # entre a thread do event loop e o threadpool, então liberamos o check.
+    conn = sqlite3.connect(path, timeout=5, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode = WAL")
+    # WAL + NORMAL: gravações rápidas e seguras contra queda do processo.
+    conn.execute("PRAGMA synchronous = NORMAL")
+    conn.execute("PRAGMA busy_timeout = 5000")
+    conn.execute("PRAGMA foreign_keys = ON")
+    _ensure_schema(conn, str(path))
+    return conn
+
+
+@contextmanager
+def get_db():
+    conn = connect()
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def db_dep():
+    """Dependência do FastAPI: abre, devolve e fecha a conexão por requisição."""
+    with get_db() as conn:
+        yield conn
+
+
+def row_to_dict(row: sqlite3.Row | None) -> dict | None:
+    return dict(row) if row is not None else None
+
+
+def rows_to_dicts(rows) -> list[dict]:
+    return [dict(row) for row in rows]

@@ -1,0 +1,27 @@
+[Unit]
+Description=ERP Filamenta (FastAPI + SQLite)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Ajuste o caminho e o usuário conforme a instalação:
+WorkingDirectory=/opt/filamenta
+ExecStart=/opt/filamenta/backend/.venv/bin/python run.py --no-build
+EnvironmentFile=-/opt/filamenta/.env
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONUTF8=1
+Restart=always
+RestartSec=5
+# SQLite fica em backend/data; o usuário do serviço precisa escrever lá.
+User=filamenta
+Group=filamenta
+
+# Endurecimento básico (não impede acesso à rede local)
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ReadWritePaths=/opt/filamenta/backend/data /opt/filamenta/logs
+
+[Install]
+WantedBy=multi-user.target

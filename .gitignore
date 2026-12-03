@@ -1,0 +1,61 @@
+node_modules/
+dist/
+.wrangler/
+.env
+.env.*
+.dev.vars
+!.env.example
+
+# Backend Python
+backend/.venv/
+.venv/
+venv/
+backend/data/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Bancos de dados locais e backups (dados reais nunca vão para o GitHub)
+*.db
+*.db-shm
+*.db-wal
+*.db-journal
+*.sqlite
+*.sqlite3
+*.sqlite-shm
+*.sqlite-wal
+*.bak
+
+# Segredos e chaves
+*.pem
+*.key
+*.pfx
+*.p12
+secrets/
+credentials*.json
+
+# Logs e artefatos locais
+logs/
+*.log
+errors.txt
+tmp_err.txt
+screen
+
+# Prints de tela de testes na raiz
+/*.png
+
+# Ferramentas e assistentes (estado local, não é código do ERP)
+.cloud-attachments/
+.freebuff/
+threads/
+skills/
+.claude/settings.local.json
+
+# Sistema operacional e editores
+Thumbs.db
+desktop.ini
+.DS_Store
+.vscode/
+.idea/

@@ -1,0 +1,207 @@
+"""Aplicação FastAPI: API + arquivos estáticos do frontend.
+
+Um único processo serve tudo: `/api/*` para a API e o build do Vite em
+`dist/client` para a interface. Rode com:
+
+    python run.py   (host e porta vêm de app.config.json / .env)
+
+Para acesso fora do loopback, proteja com APP_AUTH_PASSWORD (HTTP Basic).
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import logging
+import os
+import secrets
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, Request
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from .auth import current_user
+from .db import get_db
+from .routers import (
+    ai,
+    cash,
+    crm,
+    extras,
+    inventory,
+    invoices,
+    jobs,
+    products,
+    quotes,
+    recurring,
+)
+
+ROOT = Path(__file__).resolve().parents[2]
+CLIENT_DIR = (ROOT / "dist" / "client").resolve()
+
+logger = logging.getLogger("filamenta")
+
+# Nomes de arquivo gerados pelo Vite: o hash muda quando o conteúdo muda, então
+# podem ser cacheados para sempre. O index.html nunca é cacheado.
+ASSET_CACHE = "public, max-age=31536000, immutable"
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    if (CLIENT_DIR / "index.html").is_file():
+        logger.info("Interface servida de %s", CLIENT_DIR)
+    else:
+        logger.warning(
+            "Build do frontend ausente em %s; apenas a API está disponível. "
+            "Rode `npm run build`.",
+            CLIENT_DIR,
+        )
+    try:
+        with get_db() as conn:
+            conn.execute("SELECT 1").fetchone()
+        logger.info("Banco SQLite pronto.")
+    except Exception:  # noqa: BLE001 - o erro real aparece no log, não derruba a API
+        logger.exception("Falha ao inicializar o banco de dados.")
+    yield
+
+
+app = FastAPI(
+    title="web-app",
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+    lifespan=lifespan,
+)
+
+app.add_middleware(GZipMiddleware, minimum_size=1024)
+
+
+def _unauthorized() -> JSONResponse:
+    return JSONResponse(
+        {"error": "Autenticação necessária."},
+        status_code=401,
+        headers={
+            "WWW-Authenticate": 'Basic realm="Filamenta", charset="UTF-8"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@app.middleware("http")
+async def require_password(request: Request, call_next):
+    """HTTP Basic opcional (APP_AUTH_PASSWORD).
+
+    Vazio (padrão) = sem senha, comportamento original do app local. Definir a
+    senha protege todo o sistema quando ele é exposto na rede. O healthcheck
+    fica aberto para monitoramento e para o instalador.
+    """
+    expected = os.environ.get("APP_AUTH_PASSWORD") or ""
+    if not expected or request.url.path == "/api/health":
+        return await call_next(request)
+
+    header = request.headers.get("authorization", "")
+    scheme, _, token = header.partition(" ")
+    if scheme.lower() != "basic" or not token:
+        return _unauthorized()
+    try:
+        decoded = base64.b64decode(token, validate=True).decode("utf-8")
+    except (binascii.Error, UnicodeDecodeError):
+        return _unauthorized()
+    user, separator, password = decoded.partition(":")
+    if not separator:
+        return _unauthorized()
+
+    expected_user = os.environ.get("APP_AUTH_USER") or "filamenta"
+    if not (
+        secrets.compare_digest(user.encode("utf-8"), expected_user.encode("utf-8"))
+        and secrets.compare_digest(password.encode("utf-8"), expected.encode("utf-8"))
+    ):
+        return _unauthorized()
+    return await call_next(request)
+
+
+@app.middleware("http")
+async def response_headers(request: Request, call_next):
+    response = await call_next(request)
+    path = request.url.path
+
+    if path.startswith("/api/"):
+        response.headers["Cache-Control"] = "private, no-store"
+    elif path.startswith("/assets/") and response.status_code < 400:
+        response.headers["Cache-Control"] = ASSET_CACHE
+    elif not response.headers.get("Cache-Control"):
+        response.headers["Cache-Control"] = "no-cache"
+
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers.setdefault("Referrer-Policy", "same-origin")
+    response.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
+    return response
+
+
+@app.exception_handler(Exception)
+async def unhandled_error(request: Request, error: Exception):
+    logger.exception("Erro não tratado em %s %s", request.method, request.url.path)
+    return JSONResponse(
+        {"error": "Something went wrong. Please try again."}, status_code=500
+    )
+
+
+@app.get("/api/health")
+def health():
+    try:
+        with get_db() as conn:
+            conn.execute("SELECT 1").fetchone()
+    except Exception:  # noqa: BLE001 - resposta de saúde, detalhe vai para o log
+        logger.exception("Healthcheck falhou ao consultar o banco.")
+        return JSONResponse({"ok": False}, status_code=503)
+    return {"ok": True}
+
+
+@app.get("/api/session")
+def session():
+    return {"user": current_user(), "mode": "local", "database": True}
+
+
+app.include_router(crm.router)
+app.include_router(cash.router)
+app.include_router(invoices.router)
+app.include_router(extras.router)
+app.include_router(jobs.router)
+app.include_router(inventory.router)
+app.include_router(products.router)
+app.include_router(quotes.router)
+app.include_router(recurring.router)
+app.include_router(ai.router)
+
+
+@app.api_route(
+    "/api/{path:path}", methods=["GET", "POST", "PATCH", "DELETE", "PUT"]
+)
+def api_not_found(path: str):
+    return JSONResponse({"error": "Endpoint not found."}, status_code=404)
+
+
+def _is_public_file(path: str) -> bool:
+    """Evita servir dotfiles (ex.: .assetsignore) pelo fallback da SPA."""
+    parts = Path(path).parts
+    return bool(path) and not any(part.startswith(".") for part in parts)
+
+
+if (CLIENT_DIR / "index.html").is_file():
+    assets = CLIENT_DIR / "assets"
+    if assets.is_dir():
+        app.mount("/assets", StaticFiles(directory=assets), name="assets")
+
+    @app.get("/{path:path}")
+    def spa(path: str):
+        candidate = (CLIENT_DIR / path).resolve()
+        if (
+            _is_public_file(path)
+            and candidate.is_file()
+            and candidate.is_relative_to(CLIENT_DIR)
+        ):
+            return FileResponse(candidate)
+        return FileResponse(CLIENT_DIR / "index.html")
