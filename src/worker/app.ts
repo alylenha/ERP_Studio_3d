@@ -227,6 +227,13 @@ type Supplier = {
   updatedAt: number
 }
 
+/** Número finito ou o valor padrão (texto, NaN, Infinity e objetos viram o padrão). */
+function finiteOr(value: unknown, fallback: number): number {
+  if (value === null || value === undefined || value === '') return fallback
+  const parsed = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : NaN
+  return Number.isFinite(parsed) ? parsed : fallback
+}
+
 export function createApp(authenticate: Authenticate = currentUser) {
   const app = new Hono<AppContext>()
   app.get('/api/health', (c) => c.json({ ok: true }))
@@ -799,13 +806,19 @@ export function createApp(authenticate: Authenticate = currentUser) {
     const body: any = (await c.req.json().catch(() => null))
     if (!body || typeof body !== 'object' || Array.isArray(body) || !('description' in body) || !('amount' in body) || !('category' in body) || !('date' in body))
       return c.json({ error: 'Description, amount, category and date are required.' }, 400)
+    const amount = finiteOr(body.amount, NaN)
+    const date = finiteOr(body.date, NaN)
+    if (!Number.isFinite(amount) || amount < 0 || !Number.isFinite(date))
+      return c.json({ error: 'Valor e data da despesa precisam ser números válidos.' }, 400)
     const now = Date.now()
     const owner = c.get('user').sub
     const db = c.get('db')
+    // O mesmo id vai para o banco e para a resposta (antes eram dois UUIDs diferentes).
+    const expenseId = crypto.randomUUID()
     await db.prepare('INSERT INTO expenses (id, owner_sub, description, amount, category, date, receipt_url, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .bind(crypto.randomUUID(), owner, body.description, body.amount, body.category, body.date, body.receipt_url || null, now, now)
+      .bind(expenseId, owner, body.description, amount, body.category, date, body.receipt_url || null, now, now)
       .run()
-    return c.json({ expense: mapExpense({ id: crypto.randomUUID(), description: body.description, amount: body.amount, category: body.category, date: body.date, receipt_url: body.receipt_url || null, owner_sub: owner, created_at: now, updated_at: now }) }, 201)
+    return c.json({ expense: mapExpense({ id: expenseId, description: body.description, amount, category: body.category, date, receipt_url: body.receipt_url || null, owner_sub: owner, created_at: now, updated_at: now }) }, 201)
   })
 
   app.post('/api/print-jobs', async (c) => {
@@ -820,16 +833,16 @@ export function createApp(authenticate: Authenticate = currentUser) {
     const status = body.status ?? 'pending'
     const stage = isJobStage(body.stage) ? body.stage : stageForStatus(status)
     const priority = body.priority ?? 'normal'
-    const print_time = body.print_time ?? 0
-    const volume_used = body.volume_used ?? 0
-    const final_weight = body.final_weight ?? 0
-    const sell_price = body.sell_price ?? 0
-    const cost_price = body.cost_price ?? 0
+    const print_time = finiteOr(body.print_time, 0)
+    const volume_used = finiteOr(body.volume_used, 0)
+    const final_weight = finiteOr(body.final_weight, 0)
+    const sell_price = finiteOr(body.sell_price, 0)
+    const cost_price = finiteOr(body.cost_price, 0)
     const customer_name = body.customer_name || null
     const product_id = body.product_id || null
     const partner_id = body.partner_id || null
     let material_id = body.material_id || null
-    let filament_used = body.filament_used ?? 0
+    let filament_used = finiteOr(body.filament_used, 0)
     let material = body.material || null
     // O produto já traz o filamento e o peso da peça.
     if (product_id) {
@@ -1035,7 +1048,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
           : null
         : (current?.product_id ?? null)
     await db.prepare('UPDATE print_jobs SET name = ?, description = ?, status = ?, stage = COALESCE(?, stage), priority = ?, material = ?, material_id = ?, filament_used = ?, print_time = ?, volume_used = ?, final_weight = ?, sell_price = ?, cost_price = ?, customer_name = ?, product_id = ?, partner_id = ?, started_at = ?, completed_at = ?, updated_at = ? WHERE id = ? AND owner_sub = ?')
-      .bind(body.name, body.description, body.status, nextStage, body.priority, body.material, 'material_id' in body ? body.material_id || null : (current?.material_id ?? null), body.filament_used, body.print_time, body.volume_used, body.final_weight, body.sell_price, body.cost_price, body.customer_name, newProductId, body.partner_id, body.started_at, body.completed_at, now, owner, id)
+      .bind(body.name, body.description, body.status, nextStage, body.priority, body.material, 'material_id' in body ? body.material_id || null : (current?.material_id ?? null), finiteOr(body.filament_used, 0), finiteOr(body.print_time, 0), finiteOr(body.volume_used, 0), finiteOr(body.final_weight, 0), finiteOr(body.sell_price, 0), finiteOr(body.cost_price, 0), body.customer_name, newProductId, body.partner_id, body.started_at, body.completed_at, now, owner, id)
       .run()
     if (nextStage && currentStage !== nextStage) {
       await db
@@ -2281,9 +2294,10 @@ export function createApp(authenticate: Authenticate = currentUser) {
     if (!lot) return c.json({ error: 'Lote não encontrado.' }, 404)
     const consumed = await db
       .prepare(
-        'SELECT 1 FROM production_lot_materials WHERE material_lot_id = ? AND owner_sub = ? UNION ALL SELECT 1 FROM job_component_consumptions WHERE material_lot_id = ? AND owner_sub = ? LIMIT 1',
+        // production_logs: filamento baixado por job concluído (mesma regra do backend Python).
+        'SELECT 1 FROM production_lot_materials WHERE material_lot_id = ? AND owner_sub = ? UNION ALL SELECT 1 FROM job_component_consumptions WHERE material_lot_id = ? AND owner_sub = ? UNION ALL SELECT 1 FROM production_logs WHERE material_lot_id = ? AND owner_sub = ? LIMIT 1',
       )
-      .bind(id, owner, id, owner)
+      .bind(id, owner, id, owner, id, owner)
       .first()
     if (consumed)
       return c.json(
