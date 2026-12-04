@@ -233,6 +233,12 @@ const schema = [
     api_key TEXT,
     updated_at INTEGER NOT NULL
   )`,
+  // Pricing calculator defaults (one JSON row per owner)
+  `CREATE TABLE IF NOT EXISTS pricing_settings (
+    owner_sub TEXT PRIMARY KEY,
+    data TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
   // Material purchase lots (Inventory)
   `CREATE TABLE IF NOT EXISTS material_lots (
     id TEXT PRIMARY KEY,

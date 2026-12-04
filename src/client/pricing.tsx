@@ -5,6 +5,11 @@ import type {
   ProductionLot,
   ProductionLotMaterial,
 } from '../shared/types'
+import {
+  PRICING_DEFAULT_LIMITS,
+  PRICING_DEFAULT_NUMBER_KEYS,
+  type PricingDefaults,
+} from '../shared/pricing-defaults'
 
 export type LineItem = {
   id: string
@@ -112,7 +117,49 @@ export const DEFAULT_PRICING_INPUTS: PricingInputs = {
   roundPrice: true,
 }
 
+/**
+ * Sobrepõe os padrões de custo salvos (Padrões de custo) aos campos da
+ * calculadora. Só mexe nos custos de operação: peças, peso, tempo, lote,
+ * material e agregados do cálculo ficam como estão.
+ */
+export function applyPricingDefaults(
+  inputs: PricingInputs,
+  defaults: PricingDefaults | null | undefined,
+): PricingInputs {
+  if (!defaults) return inputs
+  const next: PricingInputs = { ...inputs }
+  for (const key of PRICING_DEFAULT_NUMBER_KEYS) {
+    const value = defaults[key]
+    if (typeof value === 'number' && Number.isFinite(value)) next[key] = value
+  }
+  if (typeof defaults.roundPrice === 'boolean') next.roundPrice = defaults.roundPrice
+  if (Array.isArray(defaults.finishing))
+    next.finishing = defaults.finishing.map((item, index) => ({
+      id: `def-${index}-${Date.now()}`,
+      name: item.name,
+      quantity: item.quantity,
+      unitCost: item.unitCost,
+    }))
+  return next
+}
+
+/** Extrai dos campos da calculadora só o que vira padrão de custo. */
+export function pickPricingDefaults(inputs: PricingInputs): PricingDefaults {
+  const defaults: PricingDefaults = { roundPrice: inputs.roundPrice }
+  for (const key of PRICING_DEFAULT_NUMBER_KEYS) defaults[key] = positive(inputs[key])
+  defaults.finishing = inputs.finishing
+    .filter((item) => item.name.trim() || positive(item.unitCost) > 0)
+    .map((item) => ({
+      name: item.name.trim(),
+      quantity: positive(item.quantity),
+      unitCost: positive(item.unitCost),
+    }))
+  return defaults
+}
+
 const positive = (value: number) => (Number.isFinite(value) && value > 0 ? value : 0)
+/** Acima disso o fator 1/(1 − falha) explode; o mesmo teto vale nos padrões. */
+const MAX_FAILURE_PCT = PRICING_DEFAULT_LIMITS.failurePct
 const clampPct = (value: number) => Math.min(Math.max(Number.isFinite(value) ? value : 0, 0), 100)
 
 /**
@@ -127,10 +174,14 @@ export function computePricing(inputs: PricingInputs): PricingResult {
     positive(inputs.manualCostPerKg) *
     (1 + positive(inputs.purgePct) / 100)
   const material = positive(inputs.materialPerPiece) || manualMaterial
-  const energy = positive(inputs.printHours) * (positive(inputs.powerWatts) / 1000) * positive(inputs.energyTariff)
-  const machine = positive(inputs.printHours) * positive(inputs.machineHourCost)
+  // Tempo de impressão e preparo/fatiamento são da mesa inteira (todas as
+  // peças do lote): rateados por peça. Acabamento e embalagem são por peça.
+  const printHoursPerPiece = positive(inputs.printHours) / pieces
+  const energy = printHoursPerPiece * (positive(inputs.powerWatts) / 1000) * positive(inputs.energyTariff)
+  const machine = printHoursPerPiece * positive(inputs.machineHourCost)
   const labor =
-    ((positive(inputs.prepMinutes) + positive(inputs.finishMinutes) + positive(inputs.packingMinutes)) / 60) *
+    ((positive(inputs.prepMinutes) / pieces + positive(inputs.finishMinutes) + positive(inputs.packingMinutes)) /
+      60) *
     positive(inputs.laborRate)
   const aggregateCost = inputs.aggregates.reduce(
     (sum, item) => sum + positive(item.quantity) * positive(item.unitCost),
@@ -141,10 +192,15 @@ export function computePricing(inputs: PricingInputs): PricingResult {
     0,
   )
   const shipping = positive(inputs.shippingPerPiece)
-  const baseVariable = material + energy + machine + labor + aggregateCost + finishingCost + shipping
-  const failureFactor = 1 + positive(inputs.failurePct) / 100
-  const failureCost = baseVariable * (failureFactor - 1)
-  const variablePerPiece = baseVariable + failureCost
+  // Refugo: uma impressão que falha perde material, energia e hora de máquina,
+  // mas nunca chega a ser acabada, embalada ou enviada. Com taxa de falha f,
+  // cada peça boa custa 1/(1 − f) impressões (20% de falha: 5 impressões
+  // rendem 4 peças boas, fator 1,25 e não 1,20).
+  const printCost = material + energy + machine
+  const failureRate = Math.min(positive(inputs.failurePct), MAX_FAILURE_PCT) / 100
+  const failureCost = printCost / (1 - failureRate) - printCost
+  const variablePerPiece =
+    printCost + failureCost + labor + aggregateCost + finishingCost + shipping
 
   const license = positive(inputs.licenseCost) / pieces
   const overhead = positive(inputs.overheadCost) / pieces
@@ -163,7 +219,10 @@ export function computePricing(inputs: PricingInputs): PricingResult {
   const breakEvenPrice =
     breakEvenDenominator <= 0.01 ? 0 : (costPerPiece + platformFixedPerPiece) / breakEvenDenominator
   const rawPrice = invalidPct ? 0 : (costPerPiece + platformFixedPerPiece) / denominator
-  const suggestedPrice = inputs.roundPrice && rawPrice > 0 ? Math.ceil(rawPrice * 2) / 2 : rawPrice
+  // Fecha os centavos antes de subir para o próximo R$ 0,50: sem isso, um
+  // preço exato como 10 vira 10,000000000000002 no ponto flutuante e sobe a 10,50.
+  const suggestedPrice =
+    inputs.roundPrice && rawPrice > 0 ? Math.ceil(Math.round(rawPrice * 100) / 50) / 2 : rawPrice
   const charges = (suggestedPrice * chargesPct) / 100 + platformFixedPerPiece
   const profitPerPiece = suggestedPrice - charges - costPerPiece
   const effectiveMarginPct = suggestedPrice > 0 ? (profitPerPiece / suggestedPrice) * 100 : 0
@@ -268,7 +327,7 @@ function DraftNumberInput({
   )
 }
 
-function NumberField({
+export function NumberField({
   label,
   value,
   onChange,
@@ -321,7 +380,7 @@ const parseClock = (raw: string) => {
   return parseNumber(text)
 }
 
-function TimeField({
+export function TimeField({
   label,
   value,
   unit,
@@ -359,7 +418,7 @@ function TimeField({
   )
 }
 
-function LineItemsEditor({
+export function LineItemsEditor({
   title,
   hint,
   items,
@@ -449,6 +508,8 @@ export function PricingCalculator({
   consumption,
   product,
   initialInputs,
+  defaults,
+  onEditDefaults,
   onSave,
 }: {
   materials: Material[]
@@ -456,11 +517,16 @@ export function PricingCalculator({
   consumption: ProductionLotMaterial[]
   product: Product | null
   initialInputs?: PricingInputs
+  /** Padrões de custo salvos; null = valores de fábrica. */
+  defaults?: PricingDefaults | null
+  onEditDefaults?: () => void
   onSave: (payload: SaveProductPayload) => Promise<void>
 }) {
-  const [inputs, setInputs] = useState<PricingInputs>({
-    ...DEFAULT_PRICING_INPUTS,
-    ...(initialInputs ?? {}),
+  // Nova precificação começa pelos padrões salvos. Uma versão já salva de um
+  // produto abre exatamente como foi gravada, para reproduzir o mesmo preço.
+  const [inputs, setInputs] = useState<PricingInputs>(() => {
+    const base = { ...DEFAULT_PRICING_INPUTS, ...(initialInputs ?? {}) }
+    return product ? base : applyPricingDefaults(base, defaults)
   })
   const [name, setName] = useState(product?.name ?? '')
   const [sku, setSku] = useState(product?.sku ?? '')
@@ -604,6 +670,36 @@ export function PricingCalculator({
   return (
     <div className="calc">
       <div className="calc-inputs">
+        {onEditDefaults && (
+          <div className="calc-defaults-bar">
+            <p>
+              {defaults
+                ? 'Custos de operação preenchidos com os seus padrões.'
+                : 'Custos de operação com os valores de fábrica.'}{' '}
+              Alterar um campo aqui vale só para este cálculo.
+            </p>
+            <div className="calc-defaults-actions">
+              <button
+                type="button"
+                className="tiny-btn"
+                title="Volta energia, máquina, hora homem, acabamento, taxas e margem aos padrões, sem mexer em peças, peso, tempo e material"
+                onClick={() =>
+                  setInputs((previous) =>
+                    applyPricingDefaults(
+                      previous,
+                      defaults ?? pickPricingDefaults(DEFAULT_PRICING_INPUTS),
+                    ),
+                  )
+                }
+              >
+                Aplicar padrões
+              </button>
+              <button type="button" className="tiny-btn" onClick={onEditDefaults}>
+                Editar padrões
+              </button>
+            </div>
+          </div>
+        )}
         <section className="calc-card">
           <h3>Lote e material</h3>
           <p className="calc-hint">
@@ -648,7 +744,7 @@ export function PricingCalculator({
                 </select>
               </label>
               <div className="calc-grid-2">
-                <NumberField label="Peças no lote" value={inputs.pieces} onChange={(value) => set('pieces', value)} />
+                <NumberField label="Peças na mesa (lote)" value={inputs.pieces} onChange={(value) => set('pieces', value)} />
                 <NumberField
                   label="Peso por peça"
                   value={inputs.weightG}
@@ -676,7 +772,7 @@ export function PricingCalculator({
           <h3>Máquina e energia</h3>
           <div className="calc-grid-2">
             <TimeField
-              label="Tempo de impressão"
+              label="Tempo de impressão (mesa inteira)"
               value={inputs.printHours}
               unit="h"
               onChange={(value) => set('printHours', value)}
@@ -712,7 +808,7 @@ export function PricingCalculator({
               suffix="R$/h"
             />
             <TimeField
-              label="Preparação / fatiamento"
+              label="Preparação / fatiamento (por mesa)"
               value={inputs.prepMinutes}
               unit="min"
               onChange={(value) => set('prepMinutes', value)}

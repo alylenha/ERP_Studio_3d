@@ -197,6 +197,9 @@ Host/porta também aparecem em `app.config.json`; o `.env` sobrescreve.
 
 - Banco: `backend/data/app.db` (SQLite em modo WAL).
 - Backups: `backend/data/backups/` (14 cópias por padrão).
+- Fotos dos produtos: `backend/data/product-photos/` (fora do Git). O backup
+  mantém um espelho em `backups/product-photos/`: copia só as fotos novas e
+  nunca apaga, então qualquer cópia antiga do banco acha suas fotos.
 
 Backup manual (seguro com o servidor rodando):
 
@@ -205,7 +208,8 @@ python scripts/backup.py --keep 30
 ```
 
 Restaurar: pare o servidor, substitua `backend/data/app.db` pelo arquivo de
-backup (apague também `app.db-wal` e `app.db-shm`, se existirem) e inicie de
+backup (apague também `app.db-wal` e `app.db-shm`, se existirem), copie
+`backups/product-photos/` para `backend/data/product-photos/` e inicie de
 novo.
 
 O backup automático do Windows roda diariamente às 03:00. No Linux, agende

@@ -35,6 +35,8 @@ from .routers import (
     inventory,
     invoices,
     jobs,
+    photos,
+    pricing,
     products,
     quality,
     quotes,
@@ -200,6 +202,9 @@ async def require_json_body(request: Request, call_next):
         allowed = content_type == "application/json"
         if not allowed and path.startswith(UPLOAD_PREFIXES):
             allowed = content_type in UPLOAD_TYPES or content_type == ""
+        # Fotos de produto chegam como corpo binário image/* (força preflight).
+        if not allowed and photos.UPLOAD_PATH.match(path):
+            allowed = content_type in photos.UPLOAD_TYPES
         if not allowed:
             return JSONResponse(
                 {"error": "Envie os dados como JSON (Content-Type: application/json)."},
@@ -215,7 +220,9 @@ async def response_headers(request: Request, call_next):
     path = request.url.path
 
     if path.startswith("/api/"):
-        response.headers["Cache-Control"] = "private, no-store"
+        # O arquivo de uma foto é imutável e já vem com cache próprio.
+        if not (photos.FILE_PATH.match(path) and response.status_code < 400):
+            response.headers["Cache-Control"] = "private, no-store"
     elif path.startswith("/assets/") and response.status_code < 400:
         response.headers["Cache-Control"] = ASSET_CACHE
     elif not response.headers.get("Cache-Control"):
@@ -259,9 +266,11 @@ app.include_router(extras.router)
 app.include_router(jobs.router)
 app.include_router(inventory.router)
 app.include_router(products.router)
+app.include_router(pricing.router)
 app.include_router(quotes.router)
 app.include_router(recurring.router)
 app.include_router(quality.router)
+app.include_router(photos.router)
 app.include_router(ai.router)
 
 

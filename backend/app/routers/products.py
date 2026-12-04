@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 from ..auth import current_user
 from ..component_usage import sync_product_components
 from ..db import db_dep
+from .photos import delete_product_photos
 from ._common import confirmed, error, json_body, json_or, new_id, now_ms, num, text
 
 router = APIRouter()
@@ -274,6 +275,7 @@ async def delete_product(
         "DELETE FROM product_components WHERE product_id = ? AND owner_sub = ?",
         (product_id, owner),
     )
+    delete_product_photos(conn, owner, product_id)
     conn.execute("DELETE FROM products WHERE id = ? AND owner_sub = ?", (product_id, owner))
     return {"ok": True}
 

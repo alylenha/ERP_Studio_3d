@@ -2,6 +2,7 @@ import { isSameOriginRequest } from '@freebuff/auth'
 import { Hono, type Handler } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { registerAiRoutes, type AppContext, type Authenticate } from './ai'
+import { registerPricingRoutes } from './pricing'
 import { appOrigin, currentUser, isLocalPreview } from './auth'
 import {
   BACKWARD_STAGE_CONFIRMATION,
@@ -4640,6 +4641,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
   })
 
   registerAiRoutes(app, authenticate)
+  registerPricingRoutes(app, authenticate)
 
   app.notFound((c) =>
     c.req.path === '/api' || c.req.path.startsWith('/api/')

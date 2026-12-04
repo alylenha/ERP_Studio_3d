@@ -5,6 +5,11 @@ Usa a API de backup do SQLite, que é segura mesmo com o servidor rodando
 (inclui o conteúdo do WAL). Os arquivos ficam em backend/data/backups e as
 gerações mais antigas são removidas.
 
+As fotos dos produtos (data/product-photos) vão para uma pasta espelho
+`product-photos/` no mesmo destino. Cada foto tem nome único e nunca muda,
+então só as novas são copiadas e nada é apagado do espelho: qualquer geração
+antiga do banco continua achando as fotos que referencia.
+
 Uso:
     python scripts/backup.py                # mantém as 14 últimas cópias
     python scripts/backup.py --keep 30
@@ -29,6 +34,24 @@ from app.db import db_path  # noqa: E402
 def fail(message: str) -> None:
     print(f"erro: {message}", file=sys.stderr)
     raise SystemExit(1)
+
+
+def mirror_photos(source_dir: Path, destination_dir: Path) -> int:
+    """Copia para o espelho as fotos que ainda não estão lá. Devolve quantas."""
+    if not source_dir.is_dir():
+        return 0
+    target_dir = destination_dir / "product-photos"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    copied = 0
+    for photo in source_dir.iterdir():
+        if not photo.is_file():
+            continue
+        target = target_dir / photo.name
+        if target.is_file() and target.stat().st_size == photo.stat().st_size:
+            continue
+        shutil.copy2(photo, target)
+        copied += 1
+    return copied
 
 
 def main() -> None:
@@ -73,8 +96,11 @@ def main() -> None:
     if secret_key.is_file():
         shutil.copy2(secret_key, destination_dir / "secret.key")
 
+    photos = mirror_photos(source.parent / "product-photos", destination_dir)
+
     size = destination.stat().st_size
     print(f"backup: {destination} ({size} bytes, {len(copies[:args.keep])} cópias mantidas)")
+    print(f"fotos: {photos} nova(s) copiada(s) para {destination_dir / 'product-photos'}")
 
 
 if __name__ == "__main__":

@@ -44,8 +44,8 @@ import {
   isCrmStage,
   crmStageIndex,
 } from '../shared/stages'
+import { PricingWorkspace } from './pricing-defaults'
 import {
-  PricingCalculator,
   computePricing,
   DEFAULT_PRICING_INPUTS,
   type PricingInputs,
@@ -55,6 +55,7 @@ import { AssistantDock } from './ai'
 import { QuoteDocument, compositionFor } from './quote-document'
 import { FilamentChart } from './filament-chart'
 import { QualityPanel } from './quality'
+import { ProductAvatar, ProductPhotos } from './product-photos'
 import './style.css'
 
 type Module = 'dashboard' | 'financeiro' | 'crm' | 'production' | 'inventory'
@@ -1617,6 +1618,8 @@ function ProductPanel({
           </p>
         </div>
       )}
+
+      <ProductPhotos productId={product.id} productName={product.name} />
 
       <div className="version-block">
         <div className="calc-lines-head">
@@ -5509,7 +5512,7 @@ function App() {
             )}
 
             {productionView === 'calculator' && (
-              <PricingCalculator
+              <PricingWorkspace
                 key={calculatorSeed?.token ?? 0}
                 materials={materials}
                 productionLots={productionLots}
@@ -5544,7 +5547,10 @@ function App() {
                             className={`row ${activeProduct?.id === product.id ? 'selected' : ''}`}
                             onClick={() => setSelectedProductId(product.id)}
                           >
-                            <span className="ava">{initials(product.sku || product.name)}</span>
+                            <ProductAvatar
+                              productId={product.id}
+                              label={initials(product.sku || product.name)}
+                            />
                             <span className="row-main">
                               <strong>{product.name}</strong>
                               <small>

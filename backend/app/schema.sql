@@ -230,6 +230,15 @@ CREATE TABLE IF NOT EXISTS ai_settings (
     updated_at INTEGER NOT NULL
   );
 
+-- Padrões de custo da calculadora de preço (um registro por usuário). data é
+-- um JSON só com os custos de operação (energia, máquina, hora homem, taxas,
+-- margem...); a calculadora usa os valores de fábrica para o que faltar.
+CREATE TABLE IF NOT EXISTS pricing_settings (
+    owner_sub TEXT PRIMARY KEY,
+    data TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+
 CREATE TABLE IF NOT EXISTS material_lots (
     id TEXT PRIMARY KEY,
     owner_sub TEXT NOT NULL,
@@ -518,3 +527,24 @@ CREATE INDEX IF NOT EXISTS job_checklist_items_owner ON job_checklist_items(owne
 CREATE INDEX IF NOT EXISTS nonconformances_owner_occurred ON nonconformances(owner_sub, occurred_at DESC, id DESC);
 
 CREATE INDEX IF NOT EXISTS nonconformances_owner_job ON nonconformances(owner_sub, print_job_id);
+
+-- Fotos dos produtos. O arquivo fica em data/product-photos/<stored_name>
+-- (fora do banco e do Git); aqui só os metadados. purpose: commercial
+-- (vender e divulgar) ou production (referência para imprimir e montar).
+CREATE TABLE IF NOT EXISTS product_photos (
+    id TEXT PRIMARY KEY,
+    owner_sub TEXT NOT NULL,
+    product_id TEXT NOT NULL,
+    purpose TEXT NOT NULL DEFAULT 'commercial',
+    stored_name TEXT NOT NULL,
+    original_name TEXT,
+    mime TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    caption TEXT,
+    is_cover INTEGER NOT NULL DEFAULT 0,
+    position INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+
+CREATE INDEX IF NOT EXISTS product_photos_owner_product ON product_photos(owner_sub, product_id, purpose, position);
