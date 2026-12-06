@@ -33,6 +33,28 @@ router = APIRouter()
 
 DAY_MS = 86_400_000
 
+# Reclamação do cliente nem sempre tem perda de máquina; as outras fases têm.
+PHASES_WITHOUT_LOSS = {"customer"}
+
+
+def _missing_failure_data(
+    phase: str, details: str | None, hours: float | None, grams: float | None = None
+) -> str | None:
+    """Falha de produção só entra com motivo, filamento perdido e tempo perdido.
+
+    `grams=None` pula o filamento (na edição as gramas não mudam).
+    """
+    if phase in PHASES_WITHOUT_LOSS:
+        return None
+    if not (details or "").strip():
+        return "Descreva o motivo da falha (o que aconteceu)."
+    if grams is not None and grams <= 0:
+        return "Informe quanto filamento foi perdido (g)."
+    if not hours or hours <= 0:
+        return "Informe quanto tempo de máquina foi perdido (h)."
+    return None
+
+
 NC_COLUMNS = (
     "n.id, n.print_job_id, n.material_id, n.printer, n.slicer_profile, n.defect, n.phase, "
     "n.disposition, n.quantity_affected, n.grams_lost, n.hours_lost, n.details, n.root_cause, "
@@ -203,6 +225,10 @@ async def create_nonconformance(
     hours = num(body.get("hours_lost"), 0.0)
     if quantity is None or quantity < 0 or grams is None or grams < 0 or hours is None or hours < 0:
         return error("Quantidade, gramas e horas não podem ser negativas.")
+    values = {field: _clip(body.get(field), limit) for field, limit in TEXT_FIELDS.items()}
+    missing = _missing_failure_data(phase, values["details"], hours, grams)
+    if missing:
+        return error(missing)
     if grams > 0 and not material_id:
         return error("Informe o filamento para baixar as gramas perdidas.")
 
@@ -211,7 +237,6 @@ async def create_nonconformance(
     occurred_at = int(occurred) if occurred and occurred > 0 else now
 
     nc_id = new_id()
-    values = {field: _clip(body.get(field), limit) for field, limit in TEXT_FIELDS.items()}
     conn.execute(
         "INSERT INTO nonconformances (id, owner_sub, print_job_id, material_id, printer, "
         "slicer_profile, defect, phase, disposition, quantity_affected, grams_lost, hours_lost, "
@@ -267,7 +292,8 @@ async def update_nonconformance(
         return error("Dados inválidos.")
     owner = user["sub"]
     existing = conn.execute(
-        "SELECT corrective_action, effectiveness_check FROM nonconformances "
+        "SELECT corrective_action, effectiveness_check, phase, details, grams_lost, hours_lost "
+        "FROM nonconformances "
         "WHERE id = ? AND owner_sub = ?",
         (nc_id, owner),
     ).fetchone()
@@ -283,6 +309,9 @@ async def update_nonconformance(
     merged = {
         "corrective_action": existing["corrective_action"],
         "effectiveness_check": existing["effectiveness_check"],
+        "details": existing["details"],
+        "phase": existing["phase"],
+        "hours_lost": existing["hours_lost"],
     }
     for field, limit in TEXT_FIELDS.items():
         if field in body:
@@ -300,6 +329,7 @@ async def update_nonconformance(
                 return error(message)
             updates.append(f"{field} = ?")
             values.append(body[field])
+            merged[field] = body[field]
     for field in ("quantity_affected", "hours_lost"):
         if field in body:
             parsed = num(body.get(field))
@@ -307,6 +337,17 @@ async def update_nonconformance(
                 return error("Quantidade e horas não podem ser negativas.")
             updates.append(f"{field} = ?")
             values.append(parsed)
+            merged[field] = parsed
+    # Editar não pode apagar motivo ou tempo de uma falha (registros antigos
+    # sem esses dados continuam editáveis até alguém mexer nesses campos).
+    if {"details", "hours_lost", "phase"} & body.keys():
+        missing = _missing_failure_data(
+            merged["phase"],
+            merged["details"],
+            merged["hours_lost"],
+        )
+        if missing:
+            return error(missing)
     if "action_due" in body:
         updates.append("action_due = ?")
         values.append(_due(body.get("action_due")))

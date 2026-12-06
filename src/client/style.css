@@ -1,4 +1,5 @@
 :root {
+  /* tokens de tema: aplicado (cores fixas viraram var(--...); valores em theme.css) */
   /* Apple-grade utility system: system type, semantic color, 8pt rhythm. */
   --bg: #f5f5f7; /* systemGroupedBackground */
   --card: #ffffff; /* secondaryGroupedBackground */
@@ -97,7 +98,7 @@ svg {
   border: 1px solid rgba(255, 255, 255, 0.8);
   border-radius: 18px;
   padding: 10px 14px;
-  box-shadow: 0 20px 40px -34px rgba(20, 21, 42, 0.55);
+  box-shadow: 0 20px 40px -34px rgba(var(--shadow-rgb), 0.55);
 }
 
 .brand {
@@ -113,9 +114,9 @@ svg {
   border-radius: 12px;
   display: grid;
   place-items: center;
-  color: #fff;
-  background: linear-gradient(140deg, #6a5cf6, #8a5cf2);
-  box-shadow: 0 12px 22px -14px rgba(106, 92, 246, 0.95);
+  color: var(--on-accent);
+  background: linear-gradient(140deg, var(--accent), var(--accent-2));
+  box-shadow: 0 12px 22px -14px rgba(var(--accent-rgb), 0.95);
   flex: none;
 }
 
@@ -147,7 +148,7 @@ svg {
 .nav button {
   border: 0;
   background: transparent;
-  color: #5c5c73;
+  color: var(--muted);
   font-size: 12.5px;
   font-weight: 500;
   padding: 9px 15px;
@@ -156,13 +157,13 @@ svg {
 }
 
 .nav button:hover {
-  background: #f4f3fb;
+  background: var(--hover);
 }
 
 .nav button.active {
   background: var(--indigo);
-  color: #fff;
-  box-shadow: 0 12px 22px -14px rgba(90, 91, 224, 0.95);
+  color: var(--on-accent);
+  box-shadow: 0 12px 22px -14px rgba(var(--accent-rgb), 0.95);
 }
 
 .top-actions {
@@ -181,8 +182,8 @@ svg {
   height: 34px;
   border: 0;
   border-radius: 11px;
-  background: #f5f4fa;
-  color: #62627a;
+  background: var(--fill-2);
+  color: var(--muted);
   display: grid;
   place-items: center;
   transition: background 0.18s ease, color 0.18s ease;
@@ -201,10 +202,10 @@ svg {
   place-items: center;
   font-size: 11.5px;
   font-weight: 600;
-  color: #fff;
-  background: linear-gradient(140deg, #2b2c48, #6a5cf6);
-  border: 2px solid #fff;
-  box-shadow: 0 0 0 2px #ecebfe;
+  color: var(--on-accent);
+  background: linear-gradient(140deg, var(--inverse), var(--accent));
+  border: 2px solid var(--card);
+  box-shadow: 0 0 0 2px var(--accent-ring);
 }
 
 /* ---------- page head ---------- */
@@ -243,16 +244,16 @@ svg {
   padding: 11px 18px;
   font-size: 12.5px;
   font-weight: 600;
-  color: #fff;
+  color: var(--on-accent);
   text-decoration: none;
-  background: linear-gradient(135deg, #5a5be0, #7a63f3);
-  box-shadow: 0 16px 26px -16px rgba(90, 91, 224, 0.95);
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
+  box-shadow: 0 16px 26px -16px rgba(var(--accent-rgb), 0.95);
   transition: transform 0.16s ease, box-shadow 0.16s ease;
 }
 
 .primary:hover {
   transform: translateY(-1px);
-  box-shadow: 0 20px 30px -16px rgba(90, 91, 224, 0.95);
+  box-shadow: 0 20px 30px -16px rgba(var(--accent-rgb), 0.95);
 }
 
 .primary:disabled {
@@ -265,8 +266,8 @@ svg {
   margin: 0 0 16px;
   padding: 12px 16px;
   border-radius: 12px;
-  background: #fdecec;
-  color: #b13f3f;
+  background: var(--danger-soft);
+  color: var(--danger-ink);
   font-size: 12.5px;
 }
 
@@ -280,7 +281,7 @@ svg {
 .stat {
   position: relative;
   background: var(--card);
-  border: 1px solid #f1eff8;
+  border: 1px solid var(--line);
   border-radius: 20px;
   padding: 16px 16px 14px;
   box-shadow: var(--shadow);
@@ -297,12 +298,12 @@ svg {
 
 .stat-label {
   font-size: 12px;
-  color: #6f6f86;
+  color: var(--muted);
   font-weight: 500;
 }
 
 .stat-icon {
-  color: #a7a7bd;
+  color: var(--label-3);
 }
 
 .stat-value {
@@ -320,14 +321,14 @@ svg {
   font-size: 10.5px;
   font-weight: 500;
   color: var(--green);
-  background: #eaf7f0;
+  background: var(--success-soft);
   padding: 3px 8px;
   border-radius: 999px;
 }
 
 .delta.neg {
-  color: #c94b4b;
-  background: #fdeeee;
+  color: var(--danger-ink);
+  background: var(--danger-soft);
 }
 
 .stat-art {
@@ -339,7 +340,7 @@ svg {
   border-radius: 14px;
   background:
     radial-gradient(circle at 70% 30%, rgba(255, 255, 255, 0.85), rgba(255, 255, 255, 0) 55%),
-    linear-gradient(140deg, #d9d5fb, #efeafd 60%, #e3f1e6);
+    linear-gradient(140deg, var(--accent-soft-2), var(--accent-soft) 60%, var(--success-soft));
 }
 
 .stat-art::after {
@@ -350,7 +351,7 @@ svg {
   width: 26px;
   height: 26px;
   border-radius: 8px;
-  background: linear-gradient(140deg, #6a5cf6, #8a5cf2);
+  background: linear-gradient(140deg, var(--accent), var(--accent-2));
   opacity: 0.85;
   transform: rotate(12deg);
 }
@@ -366,12 +367,12 @@ svg {
 .bars span {
   flex: 1;
   border-radius: 6px 6px 3px 3px;
-  background: linear-gradient(180deg, #c9c5fa, #e7e4fd);
+  background: linear-gradient(180deg, var(--accent-soft-2), var(--accent-soft));
   min-height: 6px;
 }
 
 .bars span.peak {
-  background: linear-gradient(180deg, #6a5cf6, #9a8bfa);
+  background: linear-gradient(180deg, var(--accent), var(--accent-2));
 }
 
 .spark {
@@ -391,7 +392,7 @@ svg {
 .mini-tile {
   flex: 1;
   border-radius: 10px;
-  background: #f7f6fc;
+  background: var(--fill-2);
   padding: 6px 8px;
   display: flex;
   flex-direction: column;
@@ -408,8 +409,8 @@ svg {
 }
 
 .mini-tile.accent {
-  background: linear-gradient(140deg, #6a5cf6, #8a5cf2);
-  color: #fff;
+  background: linear-gradient(140deg, var(--accent), var(--accent-2));
+  color: var(--on-accent);
 }
 
 .mini-tile.accent small {
@@ -422,7 +423,7 @@ svg {
   padding: 0 10px;
   font-size: 10.5px;
   font-weight: 600;
-  color: #4b4ccb;
+  color: var(--accent-ink);
   background: var(--indigo-soft);
   white-space: nowrap;
 }
@@ -434,11 +435,11 @@ svg {
   gap: 8px;
   flex-wrap: wrap;
   background: var(--card);
-  border: 1px solid #f1eff8;
+  border: 1px solid var(--line);
   border-radius: 16px;
   padding: 9px;
   margin-top: 18px;
-  box-shadow: 0 18px 40px -36px rgba(20, 21, 42, 0.5);
+  box-shadow: 0 18px 40px -36px rgba(var(--shadow-rgb), 0.5);
 }
 
 .filter-pill {
@@ -446,18 +447,18 @@ svg {
   align-items: center;
   gap: 7px;
   border: 0;
-  background: #f6f5fb;
+  background: var(--fill-2);
   border-radius: 10px;
   padding: 8px 12px;
   font-size: 11.5px;
-  color: #5c5c73;
+  color: var(--muted);
   appearance: none;
 }
 
 .filter-pill em {
   font-style: normal;
   background: var(--indigo);
-  color: #fff;
+  color: var(--on-accent);
   font-size: 10px;
   min-width: 17px;
   height: 17px;
@@ -469,8 +470,8 @@ svg {
 
 select.filter-pill {
   padding-right: 26px;
-  background-image: linear-gradient(45deg, transparent 50%, #9a9ab0 50%),
-    linear-gradient(135deg, #9a9ab0 50%, transparent 50%);
+  background-image: linear-gradient(45deg, transparent 50%, var(--label-3) 50%),
+    linear-gradient(135deg, var(--label-3) 50%, transparent 50%);
   background-position: calc(100% - 14px) 55%, calc(100% - 10px) 55%;
   background-size: 4px 4px, 4px 4px;
   background-repeat: no-repeat;
@@ -482,10 +483,10 @@ select.filter-pill {
   gap: 8px;
   flex: 1;
   min-width: 200px;
-  background: #f6f5fb;
+  background: var(--fill-2);
   border-radius: 10px;
   padding: 8px 12px;
-  color: #9a9ab0;
+  color: var(--label-3);
 }
 
 .search input {
@@ -512,10 +513,10 @@ select.filter-pill {
   align-items: center;
   gap: 3px;
   background: var(--card);
-  border: 1px solid #f1eff8;
+  border: 1px solid var(--line);
   border-radius: 999px;
   padding: 5px;
-  box-shadow: 0 18px 40px -36px rgba(20, 21, 42, 0.55);
+  box-shadow: 0 18px 40px -36px rgba(var(--shadow-rgb), 0.55);
 }
 
 .segmented button {
@@ -525,7 +526,7 @@ select.filter-pill {
   padding: 7px 13px;
   font-size: 11.5px;
   font-weight: 500;
-  color: #5c5c73;
+  color: var(--muted);
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -535,16 +536,16 @@ select.filter-pill {
 .segmented button em {
   font-style: normal;
   font-size: 9.5px;
-  background: #f0eefb;
-  color: #6a6a85;
+  background: var(--fill-2);
+  color: var(--muted);
   border-radius: 999px;
   padding: 1px 6px;
 }
 
 .segmented button.active {
   background: var(--indigo);
-  color: #fff;
-  box-shadow: 0 12px 20px -14px rgba(90, 91, 224, 0.9);
+  color: var(--on-accent);
+  box-shadow: 0 12px 20px -14px rgba(var(--accent-rgb), 0.9);
 }
 
 .segmented button.active em {
@@ -570,7 +571,7 @@ select.filter-pill {
   border-radius: 24px;
   padding: 18px 14px 14px;
   color: #e9e8f5;
-  box-shadow: 0 30px 60px -40px rgba(20, 21, 42, 0.8);
+  box-shadow: 0 30px 60px -40px rgba(var(--shadow-rgb), 0.8);
   min-height: 430px;
 }
 
@@ -636,8 +637,8 @@ select.filter-pill {
 }
 
 .row.selected {
-  background: linear-gradient(135deg, #6a5cf6, #7f63f7);
-  box-shadow: 0 16px 28px -20px rgba(106, 92, 246, 0.95);
+  background: linear-gradient(135deg, var(--accent), var(--accent));
+  box-shadow: 0 16px 28px -20px rgba(var(--accent-rgb), 0.95);
 }
 
 .ava {
@@ -704,7 +705,7 @@ select.filter-pill {
 }
 
 .pill.unpaid {
-  background: rgba(122, 111, 246, 0.22);
+  background: rgba(var(--accent-rgb), 0.22);
   color: #c3bcff;
 }
 
@@ -720,7 +721,7 @@ select.filter-pill {
 
 .row.selected .pill {
   background: rgba(255, 255, 255, 0.92);
-  color: #4b46c9;
+  color: var(--accent-ink);
 }
 
 .amount {
@@ -753,7 +754,7 @@ select.filter-pill {
   border-radius: 24px;
   padding: 22px;
   color: #fff;
-  box-shadow: 0 30px 60px -40px rgba(106, 92, 246, 0.9);
+  box-shadow: 0 30px 60px -40px rgba(var(--accent-rgb), 0.9);
   display: flex;
   flex-direction: column;
   min-height: 430px;
@@ -831,7 +832,7 @@ select.filter-pill {
   height: 30px;
   border-radius: 9px;
   background: rgba(255, 255, 255, 0.94);
-  color: #5a5be0;
+  color: var(--accent-ink);
   display: grid;
   place-items: center;
   font-size: 10.5px;
@@ -920,7 +921,8 @@ select.filter-pill {
   border: 1px solid rgba(255, 255, 255, 0.16);
 }
 
-.tile-form input {
+.tile-form input,
+.tile-form select {
   min-width: 0;
   flex: 1;
   border: 0;
@@ -934,6 +936,23 @@ select.filter-pill {
 
 .tile-form input::placeholder {
   color: rgba(255, 255, 255, 0.55);
+}
+
+/* Select inside the dark tile form: same look as the inputs, custom arrow. */
+.tile-form select {
+  appearance: none;
+  padding-right: 24px;
+  cursor: pointer;
+  background-image: linear-gradient(45deg, transparent 50%, rgba(255, 255, 255, 0.75) 50%),
+    linear-gradient(135deg, rgba(255, 255, 255, 0.75) 50%, transparent 50%);
+  background-position: calc(100% - 12px) 55%, calc(100% - 8px) 55%;
+  background-size: 4px 4px, 4px 4px;
+  background-repeat: no-repeat;
+}
+
+.tile-form select option {
+  color: var(--ink);
+  background: var(--card);
 }
 
 .detail-foot {
@@ -1011,15 +1030,15 @@ select.filter-pill {
   border: 0;
   border-radius: 999px;
   padding: 10px 20px;
-  background: #fff;
-  color: #4a4bd0;
+  background: var(--card);
+  color: var(--accent-ink);
   font-size: 12px;
   font-weight: 600;
   box-shadow: 0 14px 26px -16px rgba(0, 0, 0, 0.5);
 }
 
 .pay-btn:hover {
-  background: #f4f3ff;
+  background: var(--accent-soft);
 }
 
 .pay-btn:disabled {
@@ -1053,16 +1072,38 @@ select.filter-pill {
   margin-top: 14px;
 }
 
+.accounts-inactive-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 18px;
+  font-size: 12px;
+  color: var(--muted, var(--label-3));
+  opacity: 0.75;
+  cursor: pointer;
+  user-select: none;
+}
+
+.accounts-inactive-toggle:hover {
+  opacity: 1;
+}
+
+.accounts-inactive-toggle input {
+  margin: 0;
+  width: 13px;
+  height: 13px;
+}
+
 .account-card {
   position: relative;
   display: flex;
   flex-direction: column;
   gap: 6px;
   background: var(--card);
-  border: 1px solid #f1eff8;
+  border: 1px solid var(--line);
   border-radius: 16px;
   padding: 12px 14px;
-  box-shadow: 0 18px 40px -36px rgba(20, 21, 42, 0.5);
+  box-shadow: 0 18px 40px -36px rgba(var(--shadow-rgb), 0.5);
   text-align: left;
   color: inherit;
 }
@@ -1087,7 +1128,7 @@ select.filter-pill {
   align-items: center;
   justify-content: center;
   gap: 2px;
-  border: 1.5px dashed #d7d3f3;
+  border: 1.5px dashed var(--accent-line);
   background: transparent;
   box-shadow: none;
   color: var(--indigo);
@@ -1097,7 +1138,7 @@ select.filter-pill {
 }
 
 .account-card.add:hover {
-  background: #f3f1fe;
+  background: var(--accent-soft);
 }
 
 .account-card.add .plus {
@@ -1107,7 +1148,7 @@ select.filter-pill {
 
 .settle-card {
   background: var(--card);
-  border: 1px solid #f1eff8;
+  border: 1px solid var(--line);
   border-radius: 20px;
   padding: 16px 18px;
   margin-top: 14px;
@@ -1136,8 +1177,8 @@ select.filter-pill {
 
 .settle-total {
   font-size: 11.5px;
-  color: #5c5c73;
-  background: #f6f5fb;
+  color: var(--muted);
+  background: var(--fill-2);
   border-radius: 999px;
   padding: 5px 11px;
   white-space: nowrap;
@@ -1218,13 +1259,13 @@ select.filter-pill {
 }
 
 .recurring-month {
-  border: 1px solid #eae7f4;
+  border: 1px solid var(--line);
   border-radius: 999px;
   padding: 5px 10px;
   font-size: 11.5px;
   font-family: inherit;
-  color: #3f3f57;
-  background: #fff;
+  color: var(--ink-2);
+  background: var(--card);
 }
 
 .recurring-status {
@@ -1238,17 +1279,17 @@ select.filter-pill {
 
 .recurring-status.done {
   background: rgba(35, 162, 109, 0.12);
-  color: #177a52;
+  color: var(--success-ink);
 }
 
 .recurring-status.pending {
   background: rgba(230, 160, 40, 0.14);
-  color: #96610a;
+  color: var(--warn-ink);
 }
 
 .recurring-status.off {
-  background: #f1eff8;
-  color: #8a879e;
+  background: var(--fill-2);
+  color: var(--label-3);
 }
 
 .recurring-actions {
@@ -1261,7 +1302,7 @@ select.filter-pill {
   display: flex;
   flex-wrap: wrap;
   gap: 16px;
-  background: #f7f6fc;
+  background: var(--fill-2);
   border-radius: 12px;
   padding: 10px 12px;
   margin-bottom: 14px;
@@ -1285,7 +1326,7 @@ select.filter-pill {
 .modal-hint {
   margin: 2px 0 0;
   font-size: 10.5px;
-  color: #6f6f86;
+  color: var(--muted);
   line-height: 1.4;
 }
 
@@ -1303,10 +1344,10 @@ select.filter-pill {
 
 .modal {
   width: min(440px, 100%);
-  background: #fff;
+  background: var(--card);
   border-radius: 22px;
   padding: 20px;
-  box-shadow: 0 40px 80px -40px rgba(20, 21, 42, 0.8);
+  box-shadow: 0 40px 80px -40px rgba(var(--shadow-rgb), 0.8);
   max-height: calc(100vh - 48px);
   overflow-y: auto;
 }
@@ -1333,14 +1374,14 @@ select.filter-pill {
 
 .field span {
   font-size: 11.5px;
-  color: #6f6f86;
+  color: var(--muted);
   font-weight: 500;
 }
 
 .field input,
 .field select {
-  border: 1px solid #e8e6f2;
-  background: #faf9fe;
+  border: 1px solid var(--line);
+  background: var(--fill-2);
   border-radius: 11px;
   padding: 10px 12px;
   font-size: 12.5px;
@@ -1350,8 +1391,21 @@ select.filter-pill {
 
 .field input:focus,
 .field select:focus {
-  border-color: #b7b3f7;
-  box-shadow: 0 0 0 3px #ecebfe;
+  border-color: var(--accent-line);
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+
+/* Campo calculado (ex.: custo por grama): só leitura, sem foco. */
+.field input.computed {
+  background: var(--fill-2);
+  color: var(--ink-2);
+  font-weight: 600;
+  cursor: default;
+}
+
+.field input.computed:focus {
+  border-color: var(--line);
+  box-shadow: none;
 }
 
 .danger {
@@ -1376,8 +1430,8 @@ select.filter-pill {
 
 .modal-error {
   font-size: 11.5px;
-  color: #b13f3f;
-  background: #fdecec;
+  color: var(--danger-ink);
+  background: var(--danger-soft);
   padding: 8px 10px;
   border-radius: 9px;
   margin: 0 0 12px;
@@ -1392,8 +1446,8 @@ select.filter-pill {
 
 .ghost {
   border: 0;
-  background: #f5f4fa;
-  color: #5c5c73;
+  background: var(--fill-2);
+  color: var(--muted);
   border-radius: 11px;
   padding: 10px 16px;
   font-size: 12px;
@@ -1409,12 +1463,12 @@ select.filter-pill {
 }
 
 .gate {
-  background: #fff;
+  background: var(--card);
   border-radius: 26px;
   padding: 36px 30px;
   max-width: 420px;
   text-align: center;
-  box-shadow: 0 30px 70px -44px rgba(20, 21, 42, 0.6);
+  box-shadow: 0 30px 70px -44px rgba(var(--shadow-rgb), 0.6);
 }
 
 .gate .brand-mark {
@@ -1441,8 +1495,8 @@ select.filter-pill {
 
 .notice {
   font-size: 12px;
-  color: #6f6f86;
-  background: #f6f5fb;
+  color: var(--muted);
+  background: var(--fill-2);
   padding: 10px 14px;
   border-radius: 11px;
 }
@@ -1461,7 +1515,7 @@ select.filter-pill {
   gap: var(--space-3);
   padding: 16px 18px;
   background: var(--card);
-  border: 1px solid #f1eff8;
+  border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow);
 }
@@ -1534,7 +1588,7 @@ select.filter-pill {
   padding: 6px 12px;
   border: 1px solid var(--line);
   border-radius: 999px;
-  background: #fff;
+  background: var(--card);
   color: var(--indigo);
   font-size: 11.5px;
   font-weight: 600;
@@ -1542,7 +1596,7 @@ select.filter-pill {
 
 .dash-open:hover {
   background: var(--indigo-soft);
-  border-color: #d8d5fb;
+  border-color: var(--accent-line);
 }
 
 /* ---------- responsive ---------- */
@@ -1625,7 +1679,7 @@ select.filter-pill {
   background: var(--violet);
   display: grid;
   place-items: center;
-  box-shadow: 0 20px 36px -16px rgba(90, 91, 224, 0.85);
+  box-shadow: 0 20px 36px -16px rgba(var(--accent-rgb), 0.85);
   transition: transform 0.18s ease, box-shadow 0.18s ease;
 }
 
@@ -1634,17 +1688,17 @@ select.filter-pill {
   position: absolute;
   inset: -5px;
   border-radius: 26px;
-  border: 1px solid rgba(122, 93, 245, 0.28);
+  border: 1px solid rgba(var(--accent-rgb), 0.28);
 }
 
 .ai-fab:hover {
   transform: translateY(-2px);
-  box-shadow: 0 24px 42px -16px rgba(90, 91, 224, 0.95);
+  box-shadow: 0 24px 42px -16px rgba(var(--accent-rgb), 0.95);
 }
 
 .ai-fab.on {
-  background: #17182c;
-  box-shadow: 0 18px 32px -18px rgba(20, 21, 42, 0.8);
+  background: var(--inverse);
+  box-shadow: 0 18px 32px -18px rgba(var(--shadow-rgb), 0.8);
 }
 
 .ai-dot {
@@ -1666,7 +1720,7 @@ select.filter-pill {
   background: var(--card);
   border-radius: 24px;
   border: 1px solid rgba(255, 255, 255, 0.9);
-  box-shadow: 0 34px 74px -34px rgba(20, 21, 42, 0.5);
+  box-shadow: 0 34px 74px -34px rgba(var(--shadow-rgb), 0.5);
   overflow: hidden;
   animation: ai-in 0.18s ease;
 }
@@ -1688,7 +1742,7 @@ select.filter-pill {
   gap: 10px;
   padding: 13px 13px 13px 15px;
   border-bottom: 1px solid var(--line);
-  background: linear-gradient(180deg, #fbfaff 0%, #ffffff 100%);
+  background: linear-gradient(180deg, var(--fill-2) 0%, var(--card) 100%);
 }
 
 .ai-orb {
@@ -1697,9 +1751,9 @@ select.filter-pill {
   border-radius: 11px;
   display: grid;
   place-items: center;
-  color: #fff;
+  color: var(--on-accent);
   flex: none;
-  background: linear-gradient(140deg, #6a5cf6, #8a5cf2);
+  background: linear-gradient(140deg, var(--accent), var(--accent-2));
 }
 
 .ai-head-text {
@@ -1729,15 +1783,15 @@ select.filter-pill {
   border: 0;
   border-radius: 9px;
   background: transparent;
-  color: #83839a;
+  color: var(--label-3);
   display: grid;
   place-items: center;
   flex: none;
 }
 
 .ai-icon:hover {
-  background: #f4f3fb;
-  color: #4c4c66;
+  background: var(--hover);
+  color: var(--ink-2);
 }
 
 .ai-body {
@@ -1748,7 +1802,7 @@ select.filter-pill {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  background: #fdfdff;
+  background: var(--card);
 }
 
 .ai-intro {
@@ -1756,7 +1810,7 @@ select.filter-pill {
   flex-direction: column;
   gap: 10px;
   font-size: 12.5px;
-  color: #4f4f68;
+  color: var(--ink-2);
 }
 
 .ai-intro p {
@@ -1766,8 +1820,8 @@ select.filter-pill {
 
 .ai-warn {
   font-size: 11.5px;
-  color: #8a5b1f;
-  background: #fdf4e6;
+  color: var(--warn-ink);
+  background: var(--warn-soft);
   border-radius: 10px;
   padding: 9px 11px;
 }
@@ -1789,9 +1843,9 @@ select.filter-pill {
 }
 
 .ai-suggest button {
-  border: 1px solid #e8e6f2;
-  background: #fff;
-  color: #5c5c73;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--muted);
   font-size: 11.5px;
   padding: 7px 11px;
   border-radius: 999px;
@@ -1799,7 +1853,7 @@ select.filter-pill {
 }
 
 .ai-suggest button:hover:not(:disabled) {
-  border-color: #c9c5f8;
+  border-color: var(--accent-line);
   color: var(--indigo);
 }
 
@@ -1827,14 +1881,14 @@ select.filter-pill {
 }
 
 .ai-msg.bot .ai-bubble {
-  background: #f4f3fb;
-  color: #2c2d42;
+  background: var(--hover);
+  color: var(--ink);
   border-bottom-left-radius: 6px;
 }
 
 .ai-msg.me .ai-bubble {
   background: var(--indigo);
-  color: #fff;
+  color: var(--on-accent);
   border-bottom-right-radius: 6px;
 }
 
@@ -1859,8 +1913,8 @@ select.filter-pill {
 }
 
 .ai-text code {
-  background: #ffffff;
-  border: 1px solid #e8e6f2;
+  background: var(--card);
+  border: 1px solid var(--line);
   border-radius: 5px;
   padding: 0 4px;
   font-size: 11.5px;
@@ -1877,7 +1931,7 @@ select.filter-pill {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #b3b0d6;
+  background: var(--label-3);
   animation: ai-blink 1s infinite ease-in-out;
 }
 
@@ -1905,8 +1959,8 @@ select.filter-pill {
 .ai-error {
   margin: 0;
   font-size: 11.5px;
-  color: #b13f3f;
-  background: #fdecec;
+  color: var(--danger-ink);
+  background: var(--danger-soft);
   border-radius: 10px;
   padding: 9px 11px;
 }
@@ -1914,8 +1968,8 @@ select.filter-pill {
 .ai-ok {
   margin: 0;
   font-size: 11.5px;
-  color: #1f7a52;
-  background: #eaf8f0;
+  color: var(--success-ink);
+  background: var(--success-soft);
   border-radius: 10px;
   padding: 9px 11px;
 }
@@ -1926,7 +1980,7 @@ select.filter-pill {
   gap: 8px;
   padding: 10px 12px 6px;
   border-top: 1px solid var(--line);
-  background: #fff;
+  background: var(--card);
 }
 
 .ai-compose textarea {
@@ -1934,8 +1988,8 @@ select.filter-pill {
   min-height: 38px;
   max-height: 96px;
   resize: none;
-  border: 1px solid #e8e6f2;
-  background: #faf9fe;
+  border: 1px solid var(--line);
+  background: var(--fill-2);
   border-radius: 12px;
   padding: 9px 11px;
   font-size: 12.5px;
@@ -1945,8 +1999,8 @@ select.filter-pill {
 }
 
 .ai-compose textarea:focus {
-  border-color: #b7b3f7;
-  box-shadow: 0 0 0 3px #ecebfe;
+  border-color: var(--accent-line);
+  box-shadow: 0 0 0 3px var(--accent-ring);
 }
 
 .ai-send {
@@ -1968,17 +2022,17 @@ select.filter-pill {
 }
 
 .ai-stop {
-  background: #17182c;
+  background: var(--inverse);
   animation: ai-pulse 1.6s ease-in-out infinite;
 }
 
 @keyframes ai-pulse {
   0%,
   100% {
-    box-shadow: 0 0 0 0 rgba(23, 24, 44, 0.28);
+    box-shadow: 0 0 0 0 rgba(var(--shadow-rgb), 0.28);
   }
   50% {
-    box-shadow: 0 0 0 6px rgba(23, 24, 44, 0);
+    box-shadow: 0 0 0 6px rgba(var(--shadow-rgb), 0);
   }
 }
 
@@ -1986,8 +2040,8 @@ select.filter-pill {
   margin: 0;
   padding: 0 14px 10px;
   font-size: 10px;
-  color: #a3a3b8;
-  background: #fff;
+  color: var(--label-3);
+  background: var(--card);
 }
 
 .ai-body-form {
@@ -1998,7 +2052,7 @@ select.filter-pill {
 .ai-label {
   margin: 0;
   font-size: 11.5px;
-  color: #6f6f86;
+  color: var(--muted);
   font-weight: 500;
 }
 
@@ -2013,13 +2067,13 @@ select.filter-pill {
   flex-direction: column;
   align-items: flex-start;
   gap: 1px;
-  border: 1px solid #e8e6f2;
-  background: #fff;
+  border: 1px solid var(--line);
+  background: var(--card);
   border-radius: 11px;
   padding: 8px 10px;
   font-size: 12px;
   font-weight: 500;
-  color: #3d3e56;
+  color: var(--ink-2);
   text-align: left;
 }
 
@@ -2030,24 +2084,24 @@ select.filter-pill {
 }
 
 .ai-presets button.on {
-  border-color: #b7b3f7;
+  border-color: var(--accent-line);
   background: var(--indigo-soft);
   color: var(--indigo);
 }
 
 .ai-presets button.on small {
-  color: #6b6bd8;
+  color: var(--accent-ink);
 }
 
 .ai-hint {
   margin: 0;
   font-size: 10.5px;
   line-height: 1.5;
-  color: #8a8aa0;
+  color: var(--label-3);
 }
 
 .ai-hint code {
-  background: #f5f4fa;
+  background: var(--fill-2);
   border-radius: 4px;
   padding: 0 3px;
   font-size: 10px;
@@ -2059,7 +2113,7 @@ select.filter-pill {
   gap: 8px;
   padding: 10px 14px 14px;
   border-top: 1px solid var(--line);
-  background: #fff;
+  background: var(--card);
 }
 
 .ai-actions .primary {
@@ -2148,7 +2202,7 @@ select.filter-pill {
 .primary,
 .ai-fab,
 .ai-send {
-  box-shadow: 0 10px 24px -16px rgba(88, 86, 214, 0.65);
+  box-shadow: 0 10px 24px -16px rgba(var(--accent-rgb), 0.65);
 }
 
 /* Surfaces — hairline separators and soft depth instead of violet glow. */
@@ -2164,13 +2218,13 @@ select.filter-pill {
 .detail {
   background: var(--violet);
   border: 1px solid rgba(255, 255, 255, 0.12);
-  box-shadow: 0 18px 40px -32px rgba(28, 28, 30, 0.55);
+  box-shadow: 0 18px 40px -32px rgba(var(--shadow-rgb), 0.55);
 }
 
 .list-panel {
   background: var(--navy);
   border: 1px solid rgba(255, 255, 255, 0.06);
-  box-shadow: 0 18px 40px -32px rgba(28, 28, 30, 0.6);
+  box-shadow: 0 18px 40px -32px rgba(var(--shadow-rgb), 0.6);
 }
 
 /* Chrome only gets the material — never cards, never glass on glass. */
@@ -2221,7 +2275,7 @@ select.filter-pill {
 
 /* Focus — visible for keyboard users, quiet for pointer users. */
 :where(button, a, input, select, textarea, [tabindex]):focus-visible {
-  outline: 3px solid rgba(88, 86, 214, 0.42);
+  outline: 3px solid rgba(var(--accent-rgb), 0.42);
   outline-offset: 2px;
 }
 
@@ -2322,7 +2376,7 @@ select.filter-pill {
   padding: 10px 12px 10px 14px;
   border-radius: 14px;
   background: var(--indigo-soft);
-  color: #4b4ccb;
+  color: var(--accent-ink);
 }
 
 .calc-defaults-bar p {
@@ -2356,7 +2410,7 @@ select.filter-pill {
 
 .calc-card {
   background: var(--card);
-  border: 1px solid #f1eff8;
+  border: 1px solid var(--line);
   border-radius: 20px;
   padding: 16px 18px;
   box-shadow: var(--shadow);
@@ -2382,7 +2436,7 @@ select.filter-pill {
   gap: 5px;
   font-size: 11.5px;
   font-weight: 500;
-  color: #6f6f86;
+  color: var(--muted);
 }
 
 /* One control style for the whole calculator: same height, radius, border and
@@ -2396,9 +2450,9 @@ select.filter-pill {
   min-width: 0;
   height: 34px;
   padding: 0 10px;
-  border: 1px solid #e8e6f2;
+  border: 1px solid var(--line);
   border-radius: 10px;
-  background-color: #faf9fe;
+  background-color: var(--fill-2);
   color: var(--ink);
   font-family: inherit;
   font-size: 12px;
@@ -2411,7 +2465,7 @@ select.filter-pill {
 .calc-field > input::placeholder,
 .calc-input input::placeholder,
 .calc-item-row input::placeholder {
-  color: #a9a8b8;
+  color: var(--label-3);
   font-weight: 400;
 }
 
@@ -2419,9 +2473,9 @@ select.filter-pill {
 .calc-field > select:focus,
 .calc-input input:focus,
 .calc-item-row input:focus {
-  border-color: #b7b3f7;
-  background-color: #fff;
-  box-shadow: 0 0 0 3px #ecebfe;
+  border-color: var(--accent-line);
+  background-color: var(--card);
+  box-shadow: 0 0 0 3px var(--accent-ring);
 }
 
 /* Numbers read like a ledger: right aligned, tabular figures. */
@@ -2493,7 +2547,7 @@ select.filter-pill {
   padding: 8px 10px;
   border-radius: 10px;
   background: var(--indigo-soft);
-  color: #4b4ccb;
+  color: var(--accent-ink);
   font-size: 11px;
   line-height: 1.5;
 }
@@ -2511,7 +2565,7 @@ select.filter-pill {
   gap: 8px;
   font-size: 11.5px;
   font-weight: 600;
-  color: #3c3c4a;
+  color: var(--ink-2);
 }
 
 .calc-lines-head em {
@@ -2532,7 +2586,7 @@ select.filter-pill {
 .calc-item-remove {
   border: 0;
   background: transparent;
-  color: #b0afc0;
+  color: var(--label-3);
   font-size: 16px;
   line-height: 1;
   border-radius: 8px;
@@ -2544,9 +2598,9 @@ select.filter-pill {
   min-width: 0;
   height: 34px;
   padding: 0 10px;
-  border: 1px solid #eceaf5;
+  border: 1px solid var(--line);
   border-radius: 10px;
-  background-color: #f4f2fb;
+  background-color: var(--fill-2);
   color: var(--ink);
   font-size: 12px;
   font-weight: 600;
@@ -2577,9 +2631,9 @@ select.filter-pill {
   width: 100%;
   height: 34px;
   padding: 0 10px;
-  border: 1px solid #e8e6f2;
+  border: 1px solid var(--line);
   border-radius: 10px;
-  background-color: #faf9fe;
+  background-color: var(--fill-2);
   color: var(--ink);
   font-family: inherit;
   font-size: 12px;
@@ -2607,7 +2661,7 @@ select.filter-pill {
   border-radius: 22px;
   background: var(--violet);
   color: #fff;
-  box-shadow: 0 18px 40px -32px rgba(28, 28, 30, 0.6);
+  box-shadow: 0 18px 40px -32px rgba(var(--shadow-rgb), 0.6);
 }
 
 .calc-summary-head {
@@ -2760,7 +2814,7 @@ select.filter-pill {
 }
 
 .calc-stack-seg:focus-visible {
-  outline: 2px solid #fff;
+  outline: 2px solid var(--card);
   outline-offset: -2px;
 }
 
@@ -2819,8 +2873,8 @@ select.filter-pill {
   height: 18px;
   border: 0;
   border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 2px 6px rgba(20, 20, 40, 0.35);
+  background: var(--card);
+  box-shadow: 0 2px 6px rgba(var(--shadow-rgb), 0.35);
   cursor: grab;
 }
 
@@ -2834,8 +2888,8 @@ select.filter-pill {
   height: 18px;
   border: 0;
   border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 2px 6px rgba(20, 20, 40, 0.35);
+  background: var(--card);
+  box-shadow: 0 2px 6px rgba(var(--shadow-rgb), 0.35);
   cursor: grab;
 }
 
@@ -2938,7 +2992,7 @@ select.filter-pill {
 .form-section-head em {
   font-style: normal;
   font-size: 11px;
-  color: var(--text-2, #6b6b7b);
+  color: var(--text-2, var(--muted));
 }
 
 .form-section-body {
@@ -2970,8 +3024,8 @@ select.filter-pill {
 
 .quote-item-row input,
 .quote-item-row select {
-  border: 1px solid #e8e6f2;
-  background: #faf9fe;
+  border: 1px solid var(--line);
+  background: var(--fill-2);
   border-radius: 9px;
   padding: 7px 8px;
   font-size: 11.5px;
@@ -4110,13 +4164,13 @@ select.filter-pill {
 
 .quote-foot-btn.primary {
   border: 0;
-  background: #fff;
-  color: #4a4bd0;
+  background: var(--card);
+  color: var(--accent-ink);
   box-shadow: 0 14px 26px -16px rgba(0, 0, 0, 0.5);
 }
 
 .quote-foot-btn.primary:hover:not(:disabled) {
-  background: #f4f3ff;
+  background: var(--accent-soft);
 }
 
 .quote-foot-btn:disabled {
@@ -4143,7 +4197,7 @@ select.filter-pill {
   color: var(--ink);
   border: 1px solid var(--separator);
   border-radius: 14px;
-  box-shadow: 0 24px 48px -24px rgba(28, 28, 30, 0.45);
+  box-shadow: 0 24px 48px -24px rgba(var(--shadow-rgb), 0.45);
 }
 
 .quote-actions-menu li {
@@ -4177,11 +4231,11 @@ select.filter-pill {
   border-radius: 9px;
   font-size: 11.5px;
   background: transparent;
-  color: #b13f3f;
+  color: var(--danger-ink);
 }
 
 .quote-actions-menu button.danger:hover {
-  background: #fdecec;
+  background: var(--danger-soft);
 }
 
 .quote-actions-sep {
@@ -4400,8 +4454,8 @@ select.filter-pill {
 /* Os tiles nascem no painel violeta; dentro do card branco do job precisam
    de contraste próprio. */
 .checklist-block .tiles .tile {
-  background: #f6f5fb;
-  border-color: #eceaf5;
+  background: var(--fill-2);
+  border-color: var(--line);
   color: var(--ink);
 }
 
@@ -4572,8 +4626,8 @@ select.filter-pill {
   top: calc(100% + 4px);
   right: 0;
   min-width: 170px;
-  background: var(--card, #fff);
-  border: 1px solid var(--line, #e6e6eb);
+  background: var(--card, var(--card));
+  border: 1px solid var(--line, var(--line));
   border-radius: 12px;
   box-shadow: var(--shadow, 0 8px 24px rgba(0,0,0,0.12));
   padding: 6px;
@@ -4591,11 +4645,11 @@ select.filter-pill {
   border-radius: 8px;
   font-size: 13px;
   cursor: pointer;
-  color: var(--ink, #1d1d1f);
+  color: var(--ink, var(--ink));
 }
 .account-card-menu button:hover,
 .account-card-menu label:hover {
-  background: var(--fill, #f3f3f5);
+  background: var(--fill, var(--fill-2));
 }
 .account-card-menu button:disabled,
 .account-card-menu label.disabled {
@@ -4652,7 +4706,7 @@ select.filter-pill {
 .filament-meta {
   margin: 6px 0 0;
   font-size: 12px;
-  color: var(--muted, #6b7280);
+  color: var(--muted, var(--muted));
 }
 
 .tile-color {
@@ -4709,6 +4763,19 @@ select.filter-pill {
 
 .chart-controls select {
   min-width: 150px;
+  cursor: pointer;
+}
+
+/* The chart sits on the page background: give the filter the same white pill
+   as the segmented control beside it, so both read as one toolbar. */
+.chart-controls select.filter-pill {
+  background-color: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 11px 32px 11px 16px;
+  font-weight: 500;
+  box-shadow: 0 18px 40px -36px rgba(var(--shadow-rgb), 0.55);
+  background-position: calc(100% - 18px) 55%, calc(100% - 14px) 55%;
 }
 
 .filament-chart svg {
@@ -4726,18 +4793,18 @@ select.filter-pill {
 .chart-group,
 .chart-value {
   font-size: 11px;
-  fill: #6b7280;
+  fill: var(--muted);
 }
 
 .chart-group {
   font-size: 12px;
   font-weight: 600;
-  fill: #111827;
+  fill: var(--ink);
 }
 
 .chart-value {
   font-size: 10px;
-  fill: #374151;
+  fill: var(--ink-2);
 }
 
 .chart-legend {
@@ -4748,7 +4815,7 @@ select.filter-pill {
   padding: 0;
   list-style: none;
   font-size: 12px;
-  color: #4b5563;
+  color: var(--ink-2);
 }
 
 .chart-legend li {
@@ -4789,7 +4856,7 @@ select.filter-pill {
   padding: 14px;
   border-radius: 14px;
   border: 1px solid rgba(0, 0, 0, 0.08);
-  background: #fff;
+  background: var(--card);
   text-align: left;
   cursor: pointer;
 }
@@ -4812,7 +4879,7 @@ select.filter-pill {
 
 .filament-card-body small {
   font-size: 11px;
-  color: #6b7280;
+  color: var(--muted);
 }
 
 .filament-card-stock {
@@ -4882,8 +4949,8 @@ select.filter-pill {
   gap: 0 var(--space-3);
 }
 .quality textarea {
-  border: 1px solid #e8e6f2;
-  background: #faf9fe;
+  border: 1px solid var(--line);
+  background: var(--fill-2);
   border-radius: 11px;
   padding: 10px 12px;
   font: inherit;
@@ -4893,8 +4960,8 @@ select.filter-pill {
 }
 .quality textarea:focus {
   outline: none;
-  border-color: #b7b3f7;
-  box-shadow: 0 0 0 3px #ecebfe;
+  border-color: var(--accent-line);
+  box-shadow: 0 0 0 3px var(--accent-ring);
 }
 .quality-check {
   display: flex;
@@ -4970,4 +5037,182 @@ select.filter-pill {
   .quality .kpi-strip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+}
+
+/* Pedido de compra: situação da entrega e do financeiro no detalhe do lote. */
+.lot-status-note {
+  margin: 10px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: rgba(255, 255, 255, 0.86);
+}
+
+/* Busca de itens do Estoque na calculadora (agregados e acabamento) */
+.calc-stock-search {
+  position: relative;
+  margin-top: 8px;
+}
+
+.calc-stock-search input {
+  box-sizing: border-box;
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background-color: var(--fill-2);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+}
+
+.calc-stock-search input:focus {
+  outline: 2px solid var(--indigo-soft);
+  border-color: var(--indigo);
+}
+
+.calc-stock-options {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  max-height: 260px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: var(--shadow);
+}
+
+.calc-stock-options li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.calc-stock-options li small {
+  color: var(--muted);
+  font-size: 10.5px;
+}
+
+.calc-stock-options li.is-active {
+  background: var(--indigo-soft);
+}
+
+.calc-stock-options li.is-free strong {
+  font-weight: 500;
+  font-style: italic;
+}
+
+.calc-stock-options li.is-empty {
+  cursor: default;
+  color: var(--muted);
+}
+
+.calc-item-free {
+  position: relative;
+  display: flex;
+  min-width: 0;
+}
+
+.calc-item-free .calc-item-name {
+  flex: 1;
+  min-width: 0;
+  padding-right: 58px;
+}
+
+.calc-item-tag,
+.calc-item-link {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  transform: translateY(-50%);
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: 9.5px;
+  font-style: normal;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.calc-item-tag {
+  background: var(--warn-soft);
+  color: var(--warn-ink);
+  pointer-events: none;
+}
+
+.calc-item-link {
+  border: 0;
+  background: var(--indigo-soft);
+  color: var(--indigo);
+  cursor: pointer;
+}
+
+.calc-stock-note {
+  margin-top: 10px;
+}
+
+.calc-free-confirm {
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(255, 214, 10, 0.18);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.calc-free-confirm p {
+  margin: 0 0 6px;
+}
+
+.calc-free-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.calc-free-actions .tiny-btn {
+  border-color: rgba(255, 255, 255, 0.5);
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+}
+
+/* Atalho "Refugo / falha" no card do job (Preparação → Acabamento). */
+.kanban-failure-btn {
+  align-self: flex-start;
+  margin-top: 6px;
+  padding: 3px 8px;
+  border: 1px solid rgba(215, 0, 21, 0.25);
+  border-radius: 999px;
+  background: rgba(215, 0, 21, 0.06);
+  color: var(--red);
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.kanban-failure-btn:hover:not(:disabled) {
+  background: rgba(215, 0, 21, 0.12);
+}
+.kanban-failure-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.quick-failure {
+  width: min(620px, calc(100vw - 32px));
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
+}
+.quick-failure textarea {
+  width: 100%;
+  resize: vertical;
+}
+.quick-failure-kind {
+  margin: 4px 0 10px;
 }

@@ -190,6 +190,7 @@ const schema = [
     color_name TEXT,
     color_hex TEXT,
     spool_weight_g REAL,
+    spool_price REAL,
     supplier TEXT,
     reorder_point INTEGER NOT NULL DEFAULT 0,
     location TEXT,
@@ -252,9 +253,32 @@ const schema = [
     total_cost REAL NOT NULL DEFAULT 0,
     purchased_at INTEGER NOT NULL,
     notes TEXT,
+    status TEXT NOT NULL DEFAULT 'received',
+    expected_at INTEGER,
+    received_at INTEGER,
+    payable_id TEXT,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   )`,
+  // Contas a pagar: só viram saída no caixa quando pagas.
+  `CREATE TABLE IF NOT EXISTS payables (
+    id TEXT PRIMARY KEY,
+    owner_sub TEXT NOT NULL,
+    description TEXT NOT NULL,
+    amount REAL NOT NULL DEFAULT 0,
+    category TEXT,
+    supplier_id TEXT,
+    due_date INTEGER,
+    status TEXT NOT NULL DEFAULT 'open',
+    paid_at INTEGER,
+    cash_movement_id TEXT,
+    refund_movement_id TEXT,
+    material_lot_id TEXT,
+    notes TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS payables_owner_due ON payables(owner_sub, status, due_date)`,
   // Production lots (Inventory) — a batch of pieces fed by purchase lots
   `CREATE TABLE IF NOT EXISTS production_lots (
     id TEXT PRIMARY KEY,
@@ -554,6 +578,12 @@ const migrations: { table: string; column: string; sql: string; after?: string[]
     sql: 'ALTER TABLE materials ADD COLUMN spool_weight_g REAL',
   },
   {
+    // Preço do rolo (R$): com o peso, define o custo por grama.
+    table: 'materials',
+    column: 'spool_price',
+    sql: 'ALTER TABLE materials ADD COLUMN spool_price REAL',
+  },
+  {
     table: 'materials',
     column: 'color_hex',
     sql: 'ALTER TABLE materials ADD COLUMN color_hex TEXT',
@@ -563,6 +593,27 @@ const migrations: { table: string; column: string; sql: string; after?: string[]
     table: 'materials',
     column: 'category',
     sql: "ALTER TABLE materials ADD COLUMN category TEXT NOT NULL DEFAULT 'filament'",
+  },
+  {
+    // Pedido de compra: 'ordered' (aguardando chegada) não soma no estoque.
+    table: 'material_lots',
+    column: 'status',
+    sql: "ALTER TABLE material_lots ADD COLUMN status TEXT NOT NULL DEFAULT 'received'",
+  },
+  {
+    table: 'material_lots',
+    column: 'expected_at',
+    sql: 'ALTER TABLE material_lots ADD COLUMN expected_at INTEGER',
+  },
+  {
+    table: 'material_lots',
+    column: 'received_at',
+    sql: 'ALTER TABLE material_lots ADD COLUMN received_at INTEGER',
+  },
+  {
+    table: 'material_lots',
+    column: 'payable_id',
+    sql: 'ALTER TABLE material_lots ADD COLUMN payable_id TEXT',
   },
   {
     table: 'production_logs',
@@ -602,6 +653,9 @@ export function ensureSchema(db: D1Database): Promise<void> {
         .prepare(
           'CREATE INDEX IF NOT EXISTS production_logs_job ON production_logs(owner_sub, print_job_id)',
         )
+        .run()
+      await db
+        .prepare('CREATE INDEX IF NOT EXISTS material_lots_status ON material_lots(owner_sub, status)')
         .run()
       // Old quotes created from a prospect land in "Em contato".
       await db
@@ -837,6 +891,7 @@ export type MaterialRow = {
   color_name?: string | null
   color_hex?: string | null
   spool_weight_g?: number | null
+  spool_price?: number | null
   supplier: string | null
   reorder_point: number
   location: string | null
@@ -859,6 +914,7 @@ export const mapMaterial = (row: MaterialRow): Material => ({
   colorName: row.color_name ?? null,
   colorHex: row.color_hex ?? null,
   spoolWeightG: row.spool_weight_g ?? null,
+  spoolPrice: row.spool_price ?? null,
   supplier: row.supplier,
   reorderPoint: row.reorder_point,
   location: row.location,
@@ -1051,6 +1107,7 @@ export type Material = {
   colorName: string | null
   colorHex: string | null
   spoolWeightG: number | null
+  spoolPrice: number | null
   supplier: string | null
   reorderPoint: number
   location: string | null
@@ -1263,6 +1320,12 @@ export type MaterialLotRow = {
   total_cost: number
   purchased_at: number
   notes: string | null
+  status?: 'ordered' | 'received' | 'cancelled' | null
+  expected_at?: number | null
+  received_at?: number | null
+  payable_id?: string | null
+  payable_status?: 'open' | 'paid' | 'cancelled' | null
+  payable_due_date?: number | null
   owner_sub: string
   created_at: number
   updated_at: number
@@ -1282,6 +1345,12 @@ export const mapMaterialLot = (row: MaterialLotRow): MaterialLot => ({
   unitCost: row.quantity > 0 ? row.total_cost / row.quantity : 0,
   purchasedAt: row.purchased_at,
   notes: row.notes,
+  status: row.status ?? 'received',
+  expectedAt: row.expected_at ?? null,
+  receivedAt: row.received_at ?? null,
+  payableId: row.payable_id ?? null,
+  payableStatus: row.payable_status ?? null,
+  payableDueDate: row.payable_due_date ?? null,
   ownerSub: row.owner_sub,
   createdAt: row.created_at,
   updatedAt: row.updated_at,

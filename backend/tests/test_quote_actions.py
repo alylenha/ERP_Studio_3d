@@ -294,6 +294,7 @@ def test_done_job_gives_filament_back_and_keeps_failure_records(client, company,
             "disposition": "scrap",
             "print_job_id": job["id"],
             "grams_lost": 30,
+            "hours_lost": 1,
             "details": "Descolou",
         },
     )

@@ -22,6 +22,7 @@ def map_customer(row: sqlite3.Row) -> dict:
     return {
         "id": row["id"],
         "companyId": row["company_id"],
+        "partnerId": row["company_id"],
         "contactId": row["contact_id"],
         "name": row["name"],
         "email": row["email"],
@@ -45,6 +46,46 @@ def map_expense(row: sqlite3.Row) -> dict:
     }
 
 
+FINISH_LABELS = {
+    "matte": "Matte",
+    "silk": "Silk",
+    "texturizado": "Texturizado",
+    "marmore": "Mármore",
+    "madeira": "Madeira",
+}
+
+
+def default_filament_name(
+    brand: Any, filament_type: Any, finish: Any, color_name: Any
+) -> str | None:
+    """Nome padrão do filamento: marca + tipo + acabamento + cor.
+
+    Partes vazias ficam de fora, e o acabamento "comum" também (não diferencia
+    nada). Devolve None se não sobrar nenhuma parte.
+    """
+    finish_key = (text(finish) or "").lower()
+    parts = [
+        text(brand),
+        (text(filament_type) or "").upper() or None,
+        None if finish_key in {"", "comum"} else FINISH_LABELS.get(finish_key, text(finish)),
+        text(color_name),
+    ]
+    name = " ".join(part for part in parts if part)
+    return name or None
+
+
+def spool_cost_per_gram(spool_price: Any, spool_weight_g: Any) -> float | None:
+    """Custo por grama de um filamento: preço do rolo ÷ peso do rolo em gramas.
+
+    Devolve None quando falta preço ou peso válido; aí vale o custo informado.
+    """
+    price = num(spool_price)
+    weight = num(spool_weight_g)
+    if price is None or weight is None or price <= 0 or weight <= 0:
+        return None
+    return price / weight
+
+
 def map_material(row: sqlite3.Row) -> dict:
     return {
         "id": row["id"],
@@ -61,6 +102,7 @@ def map_material(row: sqlite3.Row) -> dict:
         "colorName": row["color_name"],
         "colorHex": row["color_hex"],
         "spoolWeightG": row["spool_weight_g"],
+        "spoolPrice": row["spool_price"],
         "supplier": row["supplier"],
         "reorderPoint": row["reorder_point"],
         "location": row["location"],
@@ -244,7 +286,7 @@ def list_materials(
     query = (
         "SELECT id, name, category, unit, current_stock, minimum_stock, maximum_stock, "
         "cost_per_unit, brand, filament_type, finish, color_name, color_hex, spool_weight_g, "
-        "supplier, reorder_point, location, created_at, updated_at "
+        "spool_price, supplier, reorder_point, location, created_at, updated_at "
         "FROM materials WHERE owner_sub = ?"
     )
     params: list[Any] = [user["sub"]]
@@ -268,8 +310,6 @@ async def create_material(
     if not isinstance(body, dict):
         return error("Dados inválidos.")
     name = text(body.get("name"))
-    if not name:
-        return error("Informe o nome do material.")
     category = (text(body.get("category")) or "").lower()
     if category not in {"filament", "aggregate"}:
         # Compatibilidade: o cadastro antigo só criava filamentos; payloads sem
@@ -279,11 +319,25 @@ async def create_material(
     filament_type = (text(body.get("filament_type")) or "").upper() or None
     if not is_filament:
         filament_type = None
+    if not name and is_filament:
+        # Nome em branco: monta "marca tipo acabamento cor".
+        name = default_filament_name(
+            body.get("brand"), filament_type, body.get("finish"), body.get("color_name")
+        )
+    if not name:
+        return error("Informe o nome do material.")
     color_hex = text(body.get("color_hex")) if is_filament else None
     if color_hex:
         color_hex = color_hex.upper()
         if not HEX_COLOR_RE.match(color_hex):
             return error("Informe a cor em hexadecimal, como #1C1C1C.")
+    spool_weight_g = num(body.get("spool_weight_g")) if is_filament else None
+    spool_price = num(body.get("spool_price")) if is_filament else None
+    if spool_price is not None and spool_price < 0:
+        return error("O preço do rolo não pode ser negativo.")
+    if spool_weight_g is not None and spool_weight_g < 0:
+        return error("O peso do rolo não pode ser negativo.")
+    derived_cost = spool_cost_per_gram(spool_price, spool_weight_g) if is_filament else None
     now = now_ms()
     material_id = new_id()
     material = {
@@ -293,13 +347,16 @@ async def create_material(
         "current_stock": num(body.get("current_stock"), 0.0),
         "minimum_stock": num(body.get("minimum_stock"), 0.0),
         "maximum_stock": num(body.get("maximum_stock")),
-        "cost_per_unit": num(body.get("cost_per_unit"), 0.0),
+        "cost_per_unit": (
+            derived_cost if derived_cost is not None else num(body.get("cost_per_unit"), 0.0)
+        ),
         "brand": text(body.get("brand")) if is_filament else None,
         "filament_type": filament_type,
         "finish": ((text(body.get("finish")) or "").lower() or None) if is_filament else None,
         "color_name": text(body.get("color_name")) if is_filament else None,
         "color_hex": color_hex,
-        "spool_weight_g": num(body.get("spool_weight_g")) if is_filament else None,
+        "spool_weight_g": spool_weight_g,
+        "spool_price": spool_price,
         "supplier": text(body.get("supplier")),
         "reorder_point": num(body.get("reorder_point"), 0.0),
         "location": text(body.get("location")),
@@ -307,8 +364,8 @@ async def create_material(
     conn.execute(
         "INSERT INTO materials (id, owner_sub, name, category, unit, current_stock, "
         "minimum_stock, maximum_stock, cost_per_unit, brand, filament_type, finish, color_name, "
-        "color_hex, spool_weight_g, supplier, reorder_point, location, created_at, updated_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "color_hex, spool_weight_g, spool_price, supplier, reorder_point, location, created_at, "
+        "updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             material_id,
             user["sub"],
@@ -325,6 +382,7 @@ async def create_material(
             material["color_name"],
             material["color_hex"],
             material["spool_weight_g"],
+            material["spool_price"],
             material["supplier"],
             material["reorder_point"],
             material["location"],
@@ -349,6 +407,7 @@ async def create_material(
                 "colorName": material["color_name"],
                 "colorHex": material["color_hex"],
                 "spoolWeightG": material["spool_weight_g"],
+                "spoolPrice": material["spool_price"],
                 "supplier": material["supplier"],
                 "reorderPoint": material["reorder_point"],
                 "location": material["location"],
@@ -373,8 +432,8 @@ async def update_material(
     owner = user["sub"]
     existing = conn.execute(
         "SELECT name, category, unit, current_stock, minimum_stock, maximum_stock, cost_per_unit, "
-        "brand, filament_type, finish, color_name, color_hex, spool_weight_g, supplier, "
-        "reorder_point, location FROM materials WHERE id = ? AND owner_sub = ?",
+        "brand, filament_type, finish, color_name, color_hex, spool_weight_g, spool_price, "
+        "supplier, reorder_point, location FROM materials WHERE id = ? AND owner_sub = ?",
         (material_id, owner),
     ).fetchone()
     if existing is None:
@@ -398,6 +457,14 @@ async def update_material(
         if not HEX_COLOR_RE.match(color_hex):
             return error("Informe a cor em hexadecimal, como #1C1C1C.")
     filament_type = text(kept("filament_type", "filament_type")) if is_filament else None
+    spool_weight_g = number("spool_weight_g", "spool_weight_g") if is_filament else None
+    spool_price = number("spool_price", "spool_price") if is_filament else None
+    if spool_price is not None and spool_price < 0:
+        return error("O preço do rolo não pode ser negativo.")
+    if spool_weight_g is not None and spool_weight_g < 0:
+        return error("O peso do rolo não pode ser negativo.")
+    # Com preço e peso do rolo, o custo por grama é sempre recalculado.
+    derived_cost = spool_cost_per_gram(spool_price, spool_weight_g) if is_filament else None
     if is_filament:
         unit = "g"
     elif "unit" in body:
@@ -408,8 +475,9 @@ async def update_material(
     conn.execute(
         "UPDATE materials SET name = ?, category = ?, unit = ?, current_stock = ?, "
         "minimum_stock = ?, maximum_stock = ?, cost_per_unit = ?, brand = ?, filament_type = ?, "
-        "finish = ?, color_name = ?, color_hex = ?, spool_weight_g = ?, supplier = ?, "
-        "reorder_point = ?, location = ?, updated_at = ? WHERE id = ? AND owner_sub = ?",
+        "finish = ?, color_name = ?, color_hex = ?, spool_weight_g = ?, spool_price = ?, "
+        "supplier = ?, reorder_point = ?, location = ?, updated_at = ? "
+        "WHERE id = ? AND owner_sub = ?",
         (
             text(body.get("name")) or existing["name"],
             category,
@@ -417,13 +485,18 @@ async def update_material(
             number("current_stock", "current_stock", 0.0),
             number("minimum_stock", "minimum_stock", 0.0),
             number("maximum_stock", "maximum_stock"),
-            number("cost_per_unit", "cost_per_unit", 0.0),
+            (
+                derived_cost
+                if derived_cost is not None
+                else number("cost_per_unit", "cost_per_unit", 0.0)
+            ),
             text(kept("brand", "brand")) if is_filament else None,
             filament_type.upper() if filament_type else None,
             ((text(kept("finish", "finish")) or "").lower() or None) if is_filament else None,
             text(kept("color_name", "color_name")) if is_filament else None,
             color_hex,
-            number("spool_weight_g", "spool_weight_g") if is_filament else None,
+            spool_weight_g,
+            spool_price,
             text(kept("supplier", "supplier")),
             number("reorder_point", "reorder_point", 0.0),
             text(kept("location", "location")),

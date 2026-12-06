@@ -1,0 +1,571 @@
+/*
+ * Temas claro e escuro do PatoBoia Studio, inspirados na landing de referência:
+ * fundo preto, tipografia grande geométrica, bolhas de gradiente
+ * nas cores da marca (amarelo do pato e roxo da boia), cards escuros
+ * arredondados e botões em pílula.
+ *
+ * style.css usa só tokens (var(--...)); aqui ficam os valores de cada tema
+ * e os poucos ajustes de forma (pílulas, raios, fonte de títulos).
+ * O tema ativo vem de <html data-theme="dark|light"> (ver theme.tsx).
+ */
+
+@font-face {
+  font-family: 'Jost';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url('./fonts/jost-latin-wght.woff2') format('woff2-variations');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304,
+    U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+/* ---------- tema escuro (padrão) ---------- */
+:root,
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --font-display: 'Jost', 'Futura', 'Century Gothic', -apple-system, 'Segoe UI', sans-serif;
+
+  --bg: #000000;
+  --card: #0e0e10;
+  --fill: rgba(255, 255, 255, 0.06);
+  --fill-2: #18181b;
+  --hover: #1f1f23;
+  --line: #232327;
+  --separator: rgba(255, 255, 255, 0.08);
+
+  --ink: #f5f5f4;
+  --ink-2: #d6d3d1;
+  --muted: #a8a29e;
+  --label-3: #78716c;
+
+  /* marca PatoBoia: amarelo do pato + roxo da boia */
+  --brand-yellow: #ffc61a;
+  --brand-yellow-2: #ffe27a;
+  --brand-purple: #7c3aed;
+  --brand-purple-2: #a78bfa;
+
+  --accent: #ffc61a;
+  --accent-2: #ffe27a;
+  --accent-rgb: 255, 198, 26;
+  --accent-ink: #ffd24d;
+  --on-accent: #1a1203;
+  --accent-soft: rgba(255, 198, 26, 0.14);
+  --accent-soft-2: rgba(255, 198, 26, 0.26);
+  --accent-line: rgba(255, 198, 26, 0.5);
+  --accent-ring: rgba(167, 139, 250, 0.4);
+
+  --inverse: #26262a;
+  --navy: #0b0b0c;
+  --violet: #0e0e10;
+  --shadow-rgb: 0, 0, 0;
+  --shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 24px 48px -32px rgba(0, 0, 0, 0.9);
+
+  --green: #4ade80;
+  --red: #ff6b6b;
+  --danger-soft: rgba(240, 68, 56, 0.16);
+  --danger-ink: #ff8a80;
+  --success-soft: rgba(52, 199, 123, 0.15);
+  --success-ink: #6ee7a8;
+  --warn-soft: rgba(245, 166, 35, 0.16);
+  --warn-ink: #fbbf5a;
+
+  --pill-bg: #ffffff;
+  --pill-ink: #0a0a0a;
+  --glass: rgba(20, 20, 22, 0.72);
+  --glass-line: rgba(255, 255, 255, 0.07);
+  --card-tint: rgba(124, 58, 237, 0.12);
+  --glass-strong: #101012;
+  --glass-soft: rgba(255, 255, 255, 0.03);
+
+  --blob-yellow: rgba(255, 190, 0, 0.36);
+  --blob-purple: rgba(124, 58, 237, 0.5);
+  --blob-violet: rgba(167, 112, 255, 0.3);
+
+  --stage-green: #4ade80;
+  --stage-orange: #ff9a5c;
+  --stage-blue: #7c8cff;
+  --stage-red: #ff7b72;
+  --stage-purple: #c4a5ff;
+  --stage-yellow: #fcd34d;
+  --stage-gray: #a8a29e;
+
+  /* nomes antigos, mantidos para o CSS existente */
+  --indigo: var(--accent);
+  --indigo-2: var(--accent-2);
+  --indigo-soft: var(--accent-soft);
+}
+
+/* ---------- tema claro ---------- */
+:root[data-theme='light'] {
+  color-scheme: light;
+
+  --bg: #f4f2ee;
+  --card: #ffffff;
+  --fill: rgba(17, 17, 17, 0.05);
+  --fill-2: #f3f1ed;
+  --hover: #ece9e4;
+  --line: #e7e3dd;
+  --separator: rgba(17, 17, 17, 0.08);
+
+  --ink: #0d0d0d;
+  --ink-2: #2a2826;
+  --muted: #5f5b57;
+  --label-3: #8e8984;
+
+  /* No claro, amarelo é fundo (botões, destaques) e roxo é texto/borda,
+     porque amarelo sobre fundo claro não tem contraste. */
+  --accent: #f5b800;
+  --accent-2: #ffd84d;
+  --accent-rgb: 245, 184, 0;
+  --accent-ink: #5b21b6;
+  --on-accent: #1a1203;
+  --accent-soft: rgba(124, 58, 237, 0.1);
+  --accent-soft-2: rgba(124, 58, 237, 0.2);
+  --accent-line: rgba(124, 58, 237, 0.45);
+  --accent-ring: rgba(124, 58, 237, 0.25);
+
+  --inverse: #111111;
+  --navy: #0e0e10;
+  --violet: #0e0e10;
+  --shadow-rgb: 40, 28, 16;
+  --shadow: 0 1px 2px rgba(40, 28, 16, 0.04), 0 18px 40px -28px rgba(40, 28, 16, 0.35);
+
+  --green: #1f8a4c;
+  --red: #d92d20;
+  --danger-soft: #fdecea;
+  --danger-ink: #b42318;
+  --success-soft: #e7f6ee;
+  --success-ink: #1a7a4c;
+  --warn-soft: #fdf3e3;
+  --warn-ink: #8a5a00;
+
+  --pill-bg: #0d0d0d;
+  --pill-ink: #ffffff;
+  --glass: rgba(255, 255, 255, 0.72);
+  --glass-line: rgba(17, 17, 17, 0.06);
+  --card-tint: rgba(124, 58, 237, 0.06);
+  --glass-strong: #ffffff;
+  --glass-soft: rgba(255, 255, 255, 0.6);
+
+  --blob-yellow: rgba(255, 200, 30, 0.34);
+  --blob-purple: rgba(124, 58, 237, 0.18);
+  --blob-violet: rgba(167, 112, 255, 0.16);
+
+  --stage-green: #15803d;
+  --stage-orange: #c2410c;
+  --stage-blue: #3546d6;
+  --stage-red: #c0262d;
+  --stage-purple: #7c3aed;
+  --stage-yellow: #a16207;
+  --stage-gray: #6b6560;
+
+  /* texto/borda de destaque em roxo (legível sobre fundo claro) */
+  --indigo: var(--accent-ink);
+  --indigo-2: #7c3aed;
+}
+
+@media (prefers-contrast: more) {
+  :root[data-theme='dark'] {
+    --muted: #d6d3d1;
+    --label-3: #a8a29e;
+    --line: #3a3a40;
+  }
+}
+
+/* ---------- base ---------- */
+html {
+  background: var(--bg);
+}
+
+body {
+  /* transparente para as bolhas (z-index -1) aparecerem; a cor fica no html */
+  background: transparent;
+  color: var(--ink);
+  transition: background-color var(--dur-2) ease;
+}
+
+/* Bolhas de gradiente fixas atrás de tudo, como na landing. */
+body::before {
+  content: '';
+  position: fixed;
+  inset: -10vh -10vw;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(38vw 34vw at 82% 6%, var(--blob-yellow), transparent 70%),
+    radial-gradient(30vw 30vw at 100% 48%, var(--blob-purple), transparent 70%),
+    radial-gradient(34vw 30vw at 12% 96%, var(--blob-violet), transparent 70%),
+    radial-gradient(26vw 22vw at 40% 104%, var(--blob-yellow), transparent 70%);
+  filter: blur(40px);
+}
+
+::selection {
+  background: rgba(var(--accent-rgb), 0.35);
+}
+
+:root[data-theme='dark'] * {
+  scrollbar-color: #2e2e33 transparent;
+}
+
+h1,
+h2,
+h3,
+.brand-name strong,
+.stat-value,
+.foot-values strong,
+.account-card strong {
+  font-family: var(--font-display);
+}
+
+/* ---------- topo: navegação em pílula translúcida ---------- */
+.topbar {
+  background: var(--glass);
+  border: 1px solid var(--glass-line);
+  border-radius: 999px;
+  padding: 8px 10px 8px 12px;
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  box-shadow: 0 20px 40px -30px rgba(var(--shadow-rgb), 0.7);
+}
+
+.brand-mark {
+  border-radius: 50%;
+  color: #fff;
+  background:
+    radial-gradient(circle at 30% 28%, #fff1b8 0, #ffc61a 38%, transparent 62%),
+    radial-gradient(circle at 78% 80%, #7c3aed 0, transparent 60%),
+    #1a1030;
+  box-shadow: 0 10px 24px -12px rgba(255, 198, 26, 0.8);
+}
+
+.brand-name strong {
+  font-size: 17px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+
+.nav button {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.nav button:hover {
+  color: var(--ink);
+  background: var(--fill);
+}
+
+.nav button.active,
+.segmented button.active {
+  background: var(--pill-bg);
+  color: var(--pill-ink);
+  box-shadow: none;
+}
+
+.segmented button.active em {
+  background: rgba(var(--accent-rgb), 0.9);
+  color: var(--on-accent);
+}
+
+.icon-btn {
+  border-radius: 50%;
+  background: var(--fill);
+  color: var(--muted);
+}
+
+.icon-btn:hover {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+
+.avatar {
+  border-color: var(--card);
+  color: #fff;
+  background: linear-gradient(140deg, #5b21b6, #8b5cf6);
+}
+
+/* ---------- títulos grandes ---------- */
+.page-head {
+  margin: 40px 0 22px;
+}
+
+.page-head h1 {
+  font-size: clamp(34px, 3.4vw, 48px);
+  font-weight: 500;
+  letter-spacing: -0.035em;
+  line-height: 1.02;
+  margin-bottom: 8px;
+}
+
+.page-head p {
+  font-size: 13.5px;
+}
+
+/* ---------- botões em pílula ---------- */
+.primary {
+  border-radius: 999px;
+  padding: 11px 20px;
+  color: var(--on-accent);
+  background: linear-gradient(90deg, #ffc61a, #ffe27a);
+  box-shadow: 0 14px 30px -16px rgba(255, 190, 0, 0.9);
+}
+
+.primary:hover {
+  box-shadow: 0 18px 34px -14px rgba(124, 58, 237, 0.75);
+}
+
+.ghost {
+  border-radius: 999px;
+  background: var(--fill);
+  color: var(--ink-2);
+}
+
+.danger {
+  border-radius: 999px;
+}
+
+.tiny-btn {
+  border-radius: 999px;
+  color: var(--accent-ink);
+}
+
+.dash-open {
+  background: transparent;
+  border: 1px solid var(--accent-line);
+  color: var(--ink);
+}
+
+.dash-open:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+/* ---------- cards ---------- */
+.stat,
+.dash-card,
+.settle-card,
+.account-card,
+.filters,
+.segmented {
+  border-color: var(--line);
+}
+
+.stat,
+.dash-card,
+.settle-card {
+  border-radius: 24px;
+  background: linear-gradient(160deg, var(--card-tint), transparent 55%), var(--card);
+}
+
+.stat-value {
+  font-size: 28px;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+}
+
+.dash-icon {
+  border-radius: 50%;
+}
+
+.modal,
+.gate,
+.ai-panel {
+  border: 1px solid var(--line);
+}
+
+.overlay {
+  background: rgba(var(--shadow-rgb), 0.55);
+}
+
+.field input,
+.field select,
+.field textarea {
+  color: var(--ink);
+}
+
+/* ---------- lista e detalhe (blocos sempre escuros, nos dois temas) ---------- */
+.list-panel {
+  background: var(--navy);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.row.selected {
+  background: rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 0 0 1px rgba(255, 198, 26, 0.55);
+}
+
+.row.selected .pill {
+  background: #ffc61a;
+  color: #1a1203;
+}
+
+.detail,
+.calc-summary {
+  background:
+    radial-gradient(120% 90% at 100% 110%, rgba(255, 190, 0, 0.42), transparent 55%),
+    radial-gradient(80% 70% at -10% 110%, rgba(124, 58, 237, 0.55), transparent 60%),
+    radial-gradient(60% 50% at 100% 0%, rgba(167, 112, 255, 0.25), transparent 70%),
+    #0e0e10;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 30px 60px -40px rgba(0, 0, 0, 0.9);
+}
+
+.party-logo {
+  color: #0a0a0a;
+}
+
+.pay-btn {
+  background: #ffffff;
+  color: #0a0a0a;
+}
+
+.pay-btn:hover {
+  background: #f0eeea;
+}
+
+.mini-tile.accent small {
+  color: rgba(26, 18, 3, 0.7);
+}
+
+/* Amostra de cor e medidor de estoque dentro da lista escura. */
+.list-panel .filament-swatch {
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+.list-panel .gauge {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.list-panel .gauge > span {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.28);
+}
+
+/* Etiquetas (.pill) foram feitas para os blocos escuros; no tema claro,
+   fora deles, usam tons legíveis sobre fundo claro. */
+:root[data-theme='light'] .pill:not(.list-panel .pill, .detail .pill) {
+  background: var(--fill);
+  color: var(--ink-2);
+}
+
+:root[data-theme='light'] .pill.paid:not(.list-panel .pill, .detail .pill) {
+  background: var(--success-soft);
+  color: var(--success-ink);
+}
+
+:root[data-theme='light'] .pill.unpaid:not(.list-panel .pill, .detail .pill) {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+
+:root[data-theme='light'] .pill.overdue:not(.list-panel .pill, .detail .pill) {
+  background: var(--danger-soft);
+  color: var(--danger-ink);
+}
+
+/* Assistente: painel de vidro no tom do tema. */
+.ai-panel {
+  background: var(--glass-strong);
+  border-color: var(--line);
+}
+
+.ai-head,
+.ai-compose,
+.ai-actions,
+.ai-foot-note {
+  background: var(--glass-soft);
+}
+
+.primary:hover {
+  background: linear-gradient(90deg, #ffd23f, #fff0a8);
+}
+
+/* Resumo da calculadora é um bloco escuro: título claro nos dois temas. */
+.calc-summary .calc-lines-head {
+  color: #ffffff;
+}
+
+.calc-summary .calc-lines-head em {
+  color: rgba(255, 255, 255, 0.72);
+}
+
+/* ---------- ajustes de contraste com as cores da marca ---------- */
+/* Fundo amarelo pede texto escuro (o branco some no amarelo). */
+:root[data-theme='dark'] :is(.ai-fab, .ai-send) {
+  color: var(--on-accent);
+}
+
+/* No claro, --indigo é roxo (texto); peças com texto escuro voltam ao amarelo. */
+:root[data-theme='light'] :is(.filter-pill em, .mini-tile.accent, .ai-orb, .brand-mark) {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+/* ---------- marca PatoBoia ---------- */
+/* Logo com o nome no topo. O PNG tem fundo transparente e contorno escuro,
+   então funciona nos dois temas sem caixa branca. */
+.brand-logo {
+  display: block;
+  height: 38px;
+  width: auto;
+  flex: none;
+  filter: drop-shadow(0 6px 14px rgba(var(--shadow-rgb), 0.35));
+}
+
+/* Telas de entrada/carregamento: o pato na boia + o nome. */
+.gate-duck {
+  display: block;
+  width: 132px;
+  height: auto;
+  margin: 0 auto 6px;
+  filter: drop-shadow(0 16px 24px rgba(124, 58, 237, 0.35));
+}
+
+.gate-loading .gate-duck {
+  animation: pato-boia 2.4s ease-in-out infinite;
+}
+
+@keyframes pato-boia {
+  0%,
+  100% {
+    transform: translateY(0) rotate(-2deg);
+  }
+  50% {
+    transform: translateY(-6px) rotate(2deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gate-loading .gate-duck {
+    animation: none;
+  }
+}
+
+.gate h1.gate-title {
+  margin: 0 0 10px;
+  line-height: 0;
+}
+
+.gate-title img {
+  display: inline-block;
+  width: 240px;
+  max-width: 100%;
+  height: auto;
+}
+
+/* Estados vazios dos painéis de detalhe: o pato aparece discreto. */
+.empty-detail::before {
+  content: '';
+  display: block;
+  width: 96px;
+  height: 86px;
+  margin: 0 auto 12px;
+  background: url('./brand/patoboia-pato.png') center / contain no-repeat;
+  opacity: 0.92;
+  filter: drop-shadow(0 10px 18px rgba(0, 0, 0, 0.35));
+}
+
+/* Orçamento impresso (sempre branco): logo com o nome no cabeçalho. */
+.doc-logo {
+  display: block;
+  height: 52px;
+  width: auto;
+}

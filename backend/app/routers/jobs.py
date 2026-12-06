@@ -25,7 +25,7 @@ from ..stages import (
     stage_label,
     status_for_stage,
 )
-from ._common import confirmed, error, flag, json_body, new_id, now_ms, num, text
+from ._common import company_ref, confirmed, error, flag, json_body, new_id, now_ms, num, text
 
 router = APIRouter()
 
@@ -67,6 +67,7 @@ def map_job(row: sqlite3.Row) -> dict:
         "customerName": row["customer_name"],
         "productId": row["product_id"],
         "companyId": row["company_id"],
+        "partnerId": row["company_id"],
         "startedAt": row["started_at"],
         "completedAt": row["completed_at"],
         "createdAt": row["created_at"],
@@ -215,7 +216,7 @@ async def create_job(
         "cost_price": num(body.get("cost_price"), 0.0),
         "customer_name": text(body.get("customer_name")),
         "product_id": product_id,
-        "company_id": text(body.get("company_id")),
+        "company_id": company_ref(body)[1],
     }
     conn.execute(
         f"INSERT INTO print_jobs (id, owner_sub, {JOB_FIELDS}) "
@@ -277,6 +278,7 @@ async def create_job(
                 "customerName": job["customer_name"],
                 "productId": job["product_id"],
                 "companyId": job["company_id"],
+                "partnerId": job["company_id"],
                 "startedAt": None,
                 "completedAt": None,
                 "createdAt": now,
@@ -307,7 +309,7 @@ async def update_job(
     else:
         next_stage = None
     current = conn.execute(
-        "SELECT stage, status, material_id, product_id FROM print_jobs "
+        "SELECT stage, status, material_id, product_id, company_id FROM print_jobs "
         "WHERE id = ? AND owner_sub = ?",
         (job_id, owner),
     ).fetchone()
@@ -318,6 +320,10 @@ async def update_job(
     new_product_id = (
         text(body.get("product_id")) if "product_id" in body else current_product_id
     )
+    # Cliente: a tela manda partner_id; payload sem cliente mantém o que já estava.
+    has_company, company_id = company_ref(body)
+    if not has_company:
+        company_id = current["company_id"] if current is not None else None
     conn.execute(
         "UPDATE print_jobs SET name = ?, description = ?, status = ?, "
         "stage = COALESCE(?, stage), priority = ?, material = ?, material_id = ?, "
@@ -344,7 +350,7 @@ async def update_job(
             num(body.get("cost_price"), 0.0),
             body.get("customer_name"),
             new_product_id,
-            body.get("company_id"),
+            company_id,
             body.get("started_at"),
             body.get("completed_at"),
             now,

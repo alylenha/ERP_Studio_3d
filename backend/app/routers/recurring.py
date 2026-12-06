@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse
 
 from ..auth import current_user
 from ..db import db_dep
-from ._common import confirmed, error, json_body, new_id, now_ms, num
+from ._common import company_ref, confirmed, error, json_body, new_id, now_ms, num
 
 router = APIRouter()
 
@@ -28,6 +28,7 @@ def map_model(row: sqlite3.Row) -> dict:
     return {
         "id": row["id"],
         "companyId": row["company_id"],
+        "partnerId": row["company_id"],
         "name": row["name"],
         "code": row["code"],
         "amount": row["amount"],
@@ -101,7 +102,7 @@ async def create_model(
         return error("Dados inválidos.")
     owner = user["sub"]
     name = str(body.get("name") or "").strip()
-    company_id = body.get("company_id") if isinstance(body.get("company_id"), str) else ""
+    company_id = company_ref(body)[1] or ""
     amount = num(body.get("amount"))
     due_day = num(body.get("due_day", 10))
     start_month = str(body.get("start_month") or "").strip()
@@ -133,6 +134,7 @@ async def create_model(
             "recurring_invoice": {
                 "id": model_id,
                 "companyId": company_id,
+                "partnerId": company_id,
                 "name": name,
                 "code": code,
                 "amount": amount,
@@ -249,8 +251,9 @@ async def update_model(
             return error("Informe a identificação da recorrência.")
         updates.append("name = ?")
         values.append(name)
-    if "company_id" in body:
-        company_id = str(body.get("company_id"))
+    has_company, company_ref_id = company_ref(body)
+    if has_company:
+        company_id = company_ref_id or ""
         company = conn.execute(
             "SELECT id FROM companies WHERE id = ? AND owner_sub = ?", (company_id, owner)
         ).fetchone()

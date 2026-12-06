@@ -7,6 +7,7 @@ import type {
   Quote,
   QuoteItem,
 } from '../shared/types'
+import patoboiaWordmark from './brand/patoboia-wordmark.png'
 
 const brl = (value: number) =>
   new Intl.NumberFormat('pt-BR', {
@@ -143,8 +144,7 @@ export function QuoteDocument({
 
         <header className="doc-head">
           <div className="doc-brand-block">
-            <strong className="doc-brand">Filamenta</strong>
-            <small>ERP · Impressão 3D</small>
+            <img className="doc-logo" src={patoboiaWordmark} alt="PatoBoia Studio · Impressão 3D" />
           </div>
           <div className="doc-number">
             <small>Orçamento</small>

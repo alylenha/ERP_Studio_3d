@@ -83,3 +83,15 @@ def json_or(value: Any, fallback: Any) -> str:
     if isinstance(value, str):
         return value
     return json.dumps(fallback if value is None else value)
+
+
+def company_ref(body: dict) -> tuple[bool, str | None]:
+    """Cliente vindo da tela: aceita `company_id` (coluna) ou `partner_id` (nome da tela/Worker).
+
+    Retorna (informado?, id ou None). Ausente nos dois = não informado.
+    """
+    for key in ("company_id", "partner_id"):
+        if key in body:
+            value = body.get(key)
+            return True, (str(value).strip() or None) if value else None
+    return False, None

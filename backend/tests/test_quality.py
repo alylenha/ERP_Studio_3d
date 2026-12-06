@@ -61,7 +61,19 @@ def stock(client, material_id):
 
 
 def register(client, **extra):
-    payload = {"defect": "warping", "phase": "printing", "disposition": "scrap", **extra}
+    payload = {
+        "defect": "warping",
+        "phase": "printing",
+        "disposition": "scrap",
+        "details": "Descolou da mesa no canto",
+        "hours_lost": 1.5,
+        **extra,
+    }
+    # Falha de produção exige filamento perdido: sem um informado, usa um rolo novo.
+    if payload["phase"] != "customer" and "grams_lost" not in extra and "material_id" not in extra:
+        material = filament(client, name=f"PLA teste {id(payload)}")
+        buy(client, material["id"], 1000, f"ROLO-{id(payload)}", 1_700_000_000_000)
+        payload.update(material_id=material["id"], grams_lost=10)
     return client.post("/api/nonconformances", json=payload)
 
 
@@ -90,6 +102,34 @@ def test_opcoes_trazem_o_catalogo_de_defeitos(client):
 )
 def test_valida_listas_fixas_e_numeros(client, override):
     assert register(client, **override).status_code == 400
+
+
+@pytest.mark.parametrize(
+    "override",
+    [{"details": ""}, {"details": "   "}, {"grams_lost": 0}, {"hours_lost": 0}, {"hours_lost": None}],
+)
+def test_falha_exige_motivo_filamento_e_tempo(client, override):
+    material = filament(client)
+    buy(client, material["id"], 500, "ROLO", 1_700_000_000_000)
+    base = {"material_id": material["id"], "grams_lost": 20}
+    response = register(client, **{**base, **override})
+    assert response.status_code == 400, response.text
+    assert stock(client, material["id"]) == pytest.approx(500)
+
+
+def test_reclamacao_do_cliente_nao_exige_perdas(client):
+    response = register(
+        client, phase="customer", disposition="accept", defect="cosmetic", details="", hours_lost=0
+    )
+    assert response.status_code == 201, response.text
+
+
+def test_editar_nao_apaga_motivo_nem_tempo(client):
+    nc = register(client).json()["nonconformance"]
+    url = f"/api/nonconformances/{nc['id']}"
+    assert client.patch(url, json={"details": ""}).status_code == 400
+    assert client.patch(url, json={"hours_lost": 0}).status_code == 400
+    assert client.patch(url, json={"root_cause": "Mesa suja"}).status_code == 200
 
 
 def test_gramas_perdidas_exigem_filamento(client):

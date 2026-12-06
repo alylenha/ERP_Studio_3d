@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 
 from ..auth import current_user
 from ..db import db_dep
-from ._common import json_body, num
+from ._common import company_ref, json_body, num
 
 router = APIRouter()
 
@@ -36,6 +36,7 @@ def map_invoice(row: sqlite3.Row) -> dict:
         "id": row["id"],
         "number": row["number"],
         "companyId": row["company_id"],
+        "partnerId": row["company_id"],
         "subtotal": row["subtotal"],
         "taxRate": row["tax_rate"],
         "total": row["total"],
@@ -94,14 +95,20 @@ async def create_invoice(
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
-    if not isinstance(body, dict) or "number" not in body or "company_id" not in body:
-        return _error("Invoice number and company_id are required.")
+    if not isinstance(body, dict) or not str(body.get("number") or "").strip():
+        return _error("Informe o número da fatura.")
+    # A tela manda partner_id; company_id continua aceito.
+    company_id = company_ref(body)[1]
+    if not company_id or conn.execute(
+        "SELECT 1 FROM companies WHERE id = ? AND owner_sub = ?", (company_id, user["sub"])
+    ).fetchone() is None:
+        return _error("Selecione um cliente cadastrado.")
     now = _now()
     invoice_id = str(uuid.uuid4())
     invoice = {
         "id": invoice_id,
         "number": body.get("number"),
-        "company_id": body.get("company_id"),
+        "company_id": company_id,
         "subtotal": _number(body.get("subtotal"), 0.0),
         "tax_rate": _number(body.get("tax_rate"), 0.0),
         "total": _number(body.get("total"), 0.0),
@@ -154,6 +161,7 @@ async def create_invoice(
                 "id": invoice_id,
                 "number": invoice["number"],
                 "companyId": invoice["company_id"],
+                "partnerId": invoice["company_id"],
                 "subtotal": invoice["subtotal"],
                 "taxRate": invoice["tax_rate"],
                 "total": invoice["total"],
@@ -179,13 +187,19 @@ async def update_invoice(
     body: Any = await json_body(request)
     if not isinstance(body, dict):
         return _error("Invalid data.")
+    has_company, company_id = company_ref(body)
+    if not has_company:
+        row = conn.execute(
+            "SELECT company_id FROM invoices WHERE id = ? AND owner_sub = ?", (invoice_id, user["sub"])
+        ).fetchone()
+        company_id = row["company_id"] if row else None
     conn.execute(
         "UPDATE invoices SET number = ?, company_id = ?, subtotal = ?, tax_rate = ?, total = ?, "
         "status = ?, issue_date = ?, due_date = ?, paid_date = ?, updated_at = ? "
         "WHERE id = ? AND owner_sub = ?",
         (
             body.get("number"),
-            body.get("company_id"),
+            company_id,
             _number(body.get("subtotal"), 0.0),
             _number(body.get("tax_rate"), 0.0),
             _number(body.get("total"), 0.0),

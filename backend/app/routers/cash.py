@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse
 from ..auth import current_user
 from ..db import db_dep
 from ._common import finite_float, json_body
+from .payables import movement_locked_by_payable
 
 router = APIRouter()
 
@@ -342,6 +343,16 @@ async def update_movement(
     )
     if cursor.rowcount == 0:
         return _error("Lançamento não encontrado.", 404)
+    # Pagamento de conta a pagar: o valor da conta (e da compra) acompanha.
+    conn.execute(
+        "UPDATE payables SET amount = ? WHERE cash_movement_id = ? AND owner_sub = ?",
+        (data["amount"], movement_id, user["sub"]),
+    )
+    conn.execute(
+        "UPDATE material_lots SET total_cost = ? WHERE owner_sub = ? AND id IN "
+        "(SELECT material_lot_id FROM payables WHERE cash_movement_id = ? AND owner_sub = ?)",
+        (data["amount"], user["sub"], movement_id, user["sub"]),
+    )
     return {"ok": True}
 
 
@@ -367,6 +378,12 @@ async def delete_movement(
     ).fetchone()
     if settlement:
         return _error("Este lançamento é uma baixa de fatura. Use o estorno da baixa.", 409)
+    if movement_locked_by_payable(conn, user["sub"], movement_id):
+        return _error(
+            "Este lançamento é o pagamento (ou estorno) de uma conta a pagar. "
+            "Use o estorno na aba A pagar.",
+            409,
+        )
     cursor = conn.execute(
         "DELETE FROM cash_movements WHERE id = ? AND owner_sub = ?", (movement_id, user["sub"])
     )

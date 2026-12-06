@@ -111,6 +111,8 @@ export type Material = {
   colorName: string | null
   colorHex: string | null
   spoolWeightG: number | null
+  // Preço pago pelo rolo (R$). Com o peso do rolo, define o custo por grama.
+  spoolPrice?: number | null
   supplier: string | null
   reorderPoint: number
   location: string | null
@@ -219,7 +221,34 @@ export type MaterialLot = {
   unitCost: number
   purchasedAt: number
   notes: string | null
+  /** ordered = pedido aguardando chegada (fora do estoque); received; cancelled. */
+  status: 'ordered' | 'received' | 'cancelled'
+  expectedAt: number | null
+  receivedAt: number | null
+  payableId: string | null
+  payableStatus: PayableStatus | null
+  payableDueDate: number | null
   ownerSub: string
+  createdAt: number
+  updatedAt: number
+}
+export type PayableStatus = 'open' | 'paid' | 'cancelled'
+/** Conta a pagar: só vira saída no caixa quando é paga. */
+export type Payable = {
+  id: string
+  description: string
+  amount: number
+  category: string | null
+  supplierId: string | null
+  supplierName: string | null
+  dueDate: number | null
+  status: PayableStatus
+  paidAt: number | null
+  cashMovementId: string | null
+  cashAccountId: string | null
+  refundMovementId: string | null
+  materialLotId: string | null
+  notes: string | null
   createdAt: number
   updatedAt: number
 }

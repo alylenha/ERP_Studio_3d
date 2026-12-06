@@ -62,13 +62,24 @@ type FormState = {
   requeue: boolean
 }
 
+// Fases do job em que o atalho "Refugo / falha" aparece, e a fase da
+// qualidade que cada uma sugere (o usuário pode trocar no formulário).
+export const QUICK_FAILURE_STAGES = ['prep', 'printing', 'assembly', 'finishing'] as const
+
+export function phaseForStage(stage: string | null | undefined): string {
+  return stage === 'assembly' || stage === 'finishing' ? 'post_processing' : 'printing'
+}
+
+export const canQuickReportFailure = (job: Pick<PrintJob, 'stage'>) =>
+  (QUICK_FAILURE_STAGES as readonly string[]).includes(job.stage)
+
 const emptyForm = (jobId: string | null, jobs: PrintJob[]): FormState => {
   const job = jobs.find((item) => item.id === jobId)
   return {
     printJobId: job?.id ?? '',
     materialId: job?.materialId ?? '',
     defect: 'warping',
-    phase: 'printing',
+    phase: phaseForStage(job?.stage),
     disposition: 'scrap',
     quantityAffected: '1',
     gramsLost: '',
@@ -84,6 +95,46 @@ const emptyForm = (jobId: string | null, jobs: PrintJob[]): FormState => {
 }
 
 const message = (reason: unknown) => (reason instanceof Error ? reason.message : String(reason))
+
+// Mesma regra do backend (_missing_failure_data): falha de produção só entra
+// com motivo, filamento perdido e tempo de máquina perdido. Reclamação do
+// cliente fica de fora.
+export function missingFailureData(form: FormState): string | null {
+  if (form.phase === 'customer') return null
+  if (!form.details.trim()) return 'Descreva o motivo da falha (o que aconteceu).'
+  if (!(Number(form.gramsLost) > 0)) return 'Informe quanto filamento foi perdido (g).'
+  if (!form.materialId) return 'Escolha o filamento para baixar as gramas perdidas.'
+  if (!(Number(form.hoursLost) > 0)) return 'Informe quanto tempo de máquina foi perdido (h).'
+  return null
+}
+
+// Um único caminho para gravar a falha: a tela de Qualidade e o atalho do job
+// mandam o mesmo corpo para POST /api/nonconformances (refugo baixa o estoque
+// e, se pedido, o backend devolve o job para Pendentes).
+function createNonconformance(form: FormState) {
+  const missing = missingFailureData(form)
+  if (missing) return Promise.reject(new Error(missing))
+  return call<{ nonconformance: Nonconformance; requeued: boolean }>('/api/nonconformances', {
+    method: 'POST',
+    body: JSON.stringify({
+      print_job_id: form.printJobId || null,
+      material_id: form.materialId || null,
+      defect: form.defect,
+      phase: form.phase,
+      disposition: form.disposition,
+      quantity_affected: Number(form.quantityAffected || 1),
+      grams_lost: Number(form.gramsLost || 0),
+      hours_lost: Number(form.hoursLost || 0),
+      printer: form.printer,
+      slicer_profile: form.slicerProfile,
+      details: form.details,
+      root_cause: form.rootCause,
+      corrective_action: form.correctiveAction,
+      action_owner: form.actionOwner,
+      requeue: Boolean(form.printJobId) && form.disposition === 'scrap' && form.requeue,
+    }),
+  })
+}
 
 export function QualityPanel({
   jobs,
@@ -165,30 +216,7 @@ export function QualityPanel({
 
   async function submit(event: FormEvent) {
     event.preventDefault()
-    const saved = await run(
-      () =>
-        call('/api/nonconformances', {
-          method: 'POST',
-          body: JSON.stringify({
-            print_job_id: form.printJobId || null,
-            material_id: form.materialId || null,
-            defect: form.defect,
-            phase: form.phase,
-            disposition: form.disposition,
-            quantity_affected: Number(form.quantityAffected || 1),
-            grams_lost: Number(form.gramsLost || 0),
-            hours_lost: Number(form.hoursLost || 0),
-            printer: form.printer,
-            slicer_profile: form.slicerProfile,
-            details: form.details,
-            root_cause: form.rootCause,
-            corrective_action: form.correctiveAction,
-            action_owner: form.actionOwner,
-            requeue: Boolean(form.printJobId) && form.disposition === 'scrap' && form.requeue,
-          }),
-        }),
-      true,
-    )
+    const saved = await run(() => createNonconformance(form), true)
     if (saved) {
       setForm(emptyForm(null, jobs))
       setShowForm(false)
@@ -363,7 +391,7 @@ export function QualityPanel({
               />
             </label>
             <label className="field">
-              <span>Filamento perdido (g)</span>
+              <span>Filamento perdido (g){form.phase !== 'customer' && ' *'}</span>
               <input
                 type="number"
                 min="0"
@@ -374,7 +402,7 @@ export function QualityPanel({
               />
             </label>
             <label className="field">
-              <span>Horas de máquina perdidas</span>
+              <span>Horas de máquina perdidas{form.phase !== 'customer' && ' *'}</span>
               <input
                 type="number"
                 min="0"
@@ -400,7 +428,7 @@ export function QualityPanel({
             <p className="modal-hint">Causas prováveis: {DEFECT_HINTS[form.defect]}</p>
           )}
           <label className="field">
-            <span>O que aconteceu</span>
+            <span>Motivo / o que aconteceu{form.phase !== 'customer' && ' *'}</span>
             <textarea rows={2} value={form.details} onChange={(e) => set('details', e.target.value)} />
           </label>
           <div className="quality-grid">
@@ -581,5 +609,207 @@ function QualityRow({
         </div>
       )}
     </li>
+  )
+}
+
+// Atalho no job (Preparação, Imprimindo, Montagem, Acabamento): registra
+// refugo ou falha sem sair da fila. Usa o mesmo formulário e a mesma rota da
+// tela de Qualidade; causa raiz e ação corretiva ficam para lá.
+export function QuickFailureModal({
+  job,
+  materials,
+  stageLabel,
+  onClose,
+  onSaved,
+}: {
+  job: PrintJob
+  materials: Material[]
+  stageLabel: string
+  onClose: () => void
+  onSaved: (result: { requeued: boolean }) => Promise<void> | void
+}) {
+  const [form, setForm] = useState<FormState>(() => emptyForm(job.id, [job]))
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const filaments = useMemo(() => materials.filter((m) => m.category === 'filament'), [materials])
+
+  const set = <K extends keyof FormState>(key: K, value: FormState[K]) =>
+    setForm((current) => ({ ...current, [key]: value }))
+
+  async function submit(event: FormEvent) {
+    event.preventDefault()
+    if (busy) return
+    setBusy(true)
+    setError('')
+    try {
+      const result = await createNonconformance(form)
+      await onSaved({ requeued: result.requeued })
+      onClose()
+    } catch (reason) {
+      setError(
+        reason instanceof Unavailable
+          ? reason.message
+          : message(reason) || 'Não foi possível registrar a falha.',
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const scrap = form.disposition === 'scrap'
+
+  return (
+    <div className="overlay" role="presentation" onClick={onClose}>
+      <form
+        className="modal quick-failure"
+        onClick={(event) => event.stopPropagation()}
+        onSubmit={submit}
+        aria-label="Registrar refugo ou falha"
+      >
+        <div className="modal-head">
+          <h2>Refugo / falha</h2>
+          <button type="button" className="icon-btn" onClick={onClose} aria-label="Fechar">
+            ×
+          </button>
+        </div>
+        <p className="modal-hint">
+          {job.name} · fase atual: {stageLabel}
+        </p>
+        <div className="segmented quick-failure-kind" role="radiogroup" aria-label="Tipo de registro">
+          <button
+            type="button"
+            role="radio"
+            aria-checked={scrap}
+            className={scrap ? 'active' : undefined}
+            onClick={() => set('disposition', 'scrap')}
+          >
+            Refugo (descartar)
+          </button>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={!scrap}
+            className={!scrap ? 'active' : undefined}
+            onClick={() => set('disposition', scrap ? 'rework' : form.disposition)}
+          >
+            Falha (aproveitar peça)
+          </button>
+        </div>
+        <div className="quality-grid">
+          <label className="field">
+            <span>Defeito</span>
+            <select value={form.defect} onChange={(e) => set('defect', e.target.value)}>
+              {DEFECTS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>Onde apareceu</span>
+            <select value={form.phase} onChange={(e) => set('phase', e.target.value)}>
+              {PHASES.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          {!scrap && (
+            <label className="field">
+              <span>Decisão sobre a peça</span>
+              <select value={form.disposition} onChange={(e) => set('disposition', e.target.value)}>
+                {DISPOSITIONS.filter((option) => option.value !== 'scrap').map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <label className="field">
+            <span>Peças afetadas</span>
+            <input
+              type="number"
+              min="0"
+              step="1"
+              value={form.quantityAffected}
+              onChange={(e) => set('quantityAffected', e.target.value)}
+            />
+          </label>
+          <label className="field">
+            <span>Filamento</span>
+            <select value={form.materialId} onChange={(e) => set('materialId', e.target.value)}>
+              <option value="">—</option>
+              {filaments.map((material) => (
+                <option key={material.id} value={material.id}>
+                  {material.name} ({material.currentStock.toFixed(0)} g)
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>Filamento perdido (g) *</span>
+            <input
+              type="number"
+              min="0"
+              step="0.1"
+              value={form.gramsLost}
+              onChange={(e) => set('gramsLost', e.target.value)}
+              placeholder="baixa do estoque"
+            />
+          </label>
+          <label className="field">
+            <span>Horas de máquina perdidas *</span>
+            <input
+              type="number"
+              min="0"
+              step="0.1"
+              value={form.hoursLost}
+              onChange={(e) => set('hoursLost', e.target.value)}
+            />
+          </label>
+        </div>
+        {DEFECT_HINTS[form.defect] && (
+          <p className="modal-hint">Causas prováveis: {DEFECT_HINTS[form.defect]}</p>
+        )}
+        <label className="field">
+          <span>Motivo / o que aconteceu *</span>
+          <textarea
+            rows={2}
+            value={form.details}
+            onChange={(e) => set('details', e.target.value)}
+            placeholder="Ex.: descolou da mesa no canto na camada 12"
+          />
+        </label>
+        {scrap && (
+          <label className="quality-check">
+            <input
+              type="checkbox"
+              checked={form.requeue}
+              onChange={(e) => set('requeue', e.target.checked)}
+            />
+            Devolver o job para Pendentes (reimprimir)
+          </label>
+        )}
+        <p className="modal-hint">
+          Causa raiz e ação corretiva você completa depois em Produção › Qualidade.
+        </p>
+        {error && (
+          <p className="modal-error" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="modal-foot">
+          <button type="button" className="ghost" onClick={onClose} disabled={busy}>
+            Cancelar
+          </button>
+          <button type="submit" className="primary" disabled={busy}>
+            {busy ? 'Salvando…' : scrap ? 'Registrar refugo' : 'Registrar falha'}
+          </button>
+        </div>
+      </form>
+    </div>
   )
 }

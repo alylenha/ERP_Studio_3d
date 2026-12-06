@@ -140,6 +140,14 @@ MIGRATIONS = [
         [],
     ),
     (
+        # Preço pago pelo rolo inteiro (R$). Com o peso do rolo, define o
+        # custo por grama do filamento (preço ÷ peso).
+        "materials",
+        "spool_price",
+        "ALTER TABLE materials ADD COLUMN spool_price REAL",
+        [],
+    ),
+    (
         "materials",
         "color_hex",
         "ALTER TABLE materials ADD COLUMN color_hex TEXT",
@@ -151,6 +159,33 @@ MIGRATIONS = [
         "materials",
         "category",
         "ALTER TABLE materials ADD COLUMN category TEXT NOT NULL DEFAULT 'filament'",
+        [],
+    ),
+    (
+        # Pedido de compra: 'ordered' (aguardando chegada) não soma no estoque
+        # até ser recebido; 'cancelled' nunca entra. Lotes antigos já chegaram.
+        "material_lots",
+        "status",
+        "ALTER TABLE material_lots ADD COLUMN status TEXT NOT NULL DEFAULT 'received'",
+        [],
+    ),
+    (
+        "material_lots",
+        "expected_at",
+        "ALTER TABLE material_lots ADD COLUMN expected_at INTEGER",
+        [],
+    ),
+    (
+        "material_lots",
+        "received_at",
+        "ALTER TABLE material_lots ADD COLUMN received_at INTEGER",
+        [],
+    ),
+    (
+        # Conta a pagar gerada pela compra (paga na hora ou com vencimento).
+        "material_lots",
+        "payable_id",
+        "ALTER TABLE material_lots ADD COLUMN payable_id TEXT",
         [],
     ),
     (
@@ -209,6 +244,9 @@ def _ensure_schema(conn: sqlite3.Connection, key: str) -> None:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS production_logs_nonconformance "
             "ON production_logs(owner_sub, nonconformance_id)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS material_lots_status ON material_lots(owner_sub, status)"
         )
         # Orçamentos antigos criados a partir de prospecção entram em "Em contato".
         conn.execute("UPDATE quotes SET crm_stage = 'contact' WHERE crm_stage = 'prospecting'")

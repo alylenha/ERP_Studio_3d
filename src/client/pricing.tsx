@@ -418,22 +418,172 @@ export function TimeField({
   )
 }
 
+const normalizeText = (value: string) =>
+  value
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .trim()
+    .toLowerCase()
+
+/** Itens livres (sem vínculo com o Estoque) que contam no custo. */
+export function freeLineItems(items: LineItem[]) {
+  return items.filter(
+    (item) => !item.materialId && (item.name.trim() || positive(item.unitCost) > 0),
+  )
+}
+
+type StockOption = { kind: 'stock'; material: Material } | { kind: 'free'; name: string }
+
+function StockSearch({
+  stock,
+  linkedIds,
+  onPickStock,
+  onPickFree,
+  label,
+}: {
+  stock: Material[]
+  linkedIds: Set<string>
+  onPickStock: (material: Material) => void
+  onPickFree: (name: string) => void
+  label: string
+}) {
+  const [query, setQuery] = useState('')
+  const [open, setOpen] = useState(false)
+  const [active, setActive] = useState(0)
+  const term = normalizeText(query)
+  const matches = stock
+    .filter((material) => !linkedIds.has(material.id))
+    .filter((material) => {
+      if (!term) return true
+      const haystack = normalizeText(
+        [material.name, material.brand, material.colorName, material.supplier, material.location]
+          .filter(Boolean)
+          .join(' '),
+      )
+      return term.split(/\s+/).every((part) => haystack.includes(part))
+    })
+    .slice(0, 8)
+  const exact = stock.some((material) => normalizeText(material.name) === term)
+  const options: StockOption[] = [
+    ...matches.map((material): StockOption => ({ kind: 'stock', material })),
+    ...(term && !exact ? [{ kind: 'free', name: query.trim() } as StockOption] : []),
+  ]
+
+  function pick(index: number) {
+    const option = options[index]
+    if (!option) return
+    if (option.kind === 'stock') onPickStock(option.material)
+    else onPickFree(option.name)
+    setQuery('')
+    setActive(0)
+    setOpen(false)
+  }
+
+  return (
+    <div className="calc-stock-search">
+      <input
+        type="search"
+        value={query}
+        placeholder="Buscar no Estoque ou digitar item livre…"
+        aria-label={label}
+        role="combobox"
+        aria-expanded={open && options.length > 0}
+        aria-autocomplete="list"
+        onFocus={() => setOpen(true)}
+        onBlur={() => window.setTimeout(() => setOpen(false), 150)}
+        onChange={(event) => {
+          setQuery(event.target.value)
+          setActive(0)
+          setOpen(true)
+        }}
+        onKeyDown={(event) => {
+          if (event.key === 'ArrowDown') {
+            event.preventDefault()
+            setOpen(true)
+            setActive((value) => Math.min(value + 1, Math.max(options.length - 1, 0)))
+          } else if (event.key === 'ArrowUp') {
+            event.preventDefault()
+            setActive((value) => Math.max(value - 1, 0))
+          } else if (event.key === 'Enter') {
+            event.preventDefault()
+            if (open && options.length) pick(active)
+          } else if (event.key === 'Escape') {
+            setOpen(false)
+          }
+        }}
+      />
+      {open && (
+        <ul className="calc-stock-options" role="listbox">
+          {options.map((option, index) => (
+            <li
+              key={option.kind === 'stock' ? option.material.id : 'free'}
+              role="option"
+              aria-selected={index === active}
+              className={[index === active ? 'is-active' : '', option.kind === 'free' ? 'is-free' : '']
+                .filter(Boolean)
+                .join(' ')}
+              onMouseDown={(event) => {
+                event.preventDefault()
+                pick(index)
+              }}
+              onMouseEnter={() => setActive(index)}
+            >
+              {option.kind === 'stock' ? (
+                <>
+                  <strong>{option.material.name}</strong>
+                  <small>
+                    {option.material.currentStock} {option.material.unit} em estoque ·{' '}
+                    {brl(option.material.costPerUnit)}/{option.material.unit}
+                  </small>
+                </>
+              ) : (
+                <>
+                  <strong>Usar “{option.name}” como item livre</strong>
+                  <small>Fora do Estoque: entra no custo, mas não dá baixa.</small>
+                </>
+              )}
+            </li>
+          ))}
+          {!options.length && (
+            <li className="is-empty">
+              {stock.length
+                ? 'Todos os itens do Estoque já estão na lista.'
+                : 'Nenhum item agregado no Estoque. Cadastre em Estoque → Agregados.'}
+            </li>
+          )}
+        </ul>
+      )}
+    </div>
+  )
+}
+
 export function LineItemsEditor({
   title,
   hint,
   items,
   suggestions,
   onChange,
+  stock,
 }: {
   title: string
   hint: string
   items: LineItem[]
   suggestions: string[]
   onChange: (items: LineItem[]) => void
+  /** Itens do Estoque que a busca lista e que podem ser vinculados. */
+  stock?: Material[]
 }) {
   const update = (id: string, patch: Partial<LineItem>) =>
     onChange(items.map((item) => (item.id === id ? { ...item, ...patch } : item)))
   const total = items.reduce((sum, item) => sum + positive(item.quantity) * positive(item.unitCost), 0)
+  const linkedIds = new Set(
+    items.map((item) => item.materialId).filter((id): id is string => Boolean(id)),
+  )
+  const stockByName = new Map(
+    (stock ?? []).map((material) => [normalizeText(material.name), material] as const),
+  )
+  const addRow = (row: Omit<LineItem, 'id'>) =>
+    onChange([...items, { id: `line-${Date.now()}-${items.length}`, ...row }])
   return (
     <div className="calc-lines-editor">
       <div className="calc-lines-head">
@@ -441,63 +591,105 @@ export function LineItemsEditor({
         <em>{brl(total)} / peça</em>
       </div>
       <p className="calc-hint">{hint}</p>
-      {items.map((item) => (
-        <div className="calc-item-row" key={item.id}>
-          {item.materialId ? (
-            <span className="calc-item-static" title={item.name}>
-              {item.name}
-              {item.unit && <small> · {item.unit}</small>}
-            </span>
-          ) : (
-            <input
-              className="calc-item-name"
-              value={item.name}
-              placeholder={suggestions[items.length % suggestions.length] ?? 'Item'}
-              onChange={(event) => update(item.id, { name: event.target.value })}
-              aria-label="Item"
-            />
-          )}
-          <DraftNumberInput
-            className="calc-item-qty"
-            value={item.quantity}
-            onChange={(value) => update(item.id, { quantity: value })}
-            ariaLabel="Quantidade"
-          />
-          {item.materialId ? (
-            <span className="calc-item-static calc-item-static-cost" title="Custo atual do Estoque">
-              {brl(item.unitCost)}
-            </span>
-          ) : (
+      {items.map((item) => {
+        // Item livre com o mesmo nome de um item do Estoque: oferece o vínculo.
+        const match =
+          stock && !item.materialId ? stockByName.get(normalizeText(item.name)) : undefined
+        const linkable = match && !linkedIds.has(match.id) ? match : null
+        return (
+          <div className="calc-item-row" key={item.id}>
+            {item.materialId ? (
+              <span className="calc-item-static" title={`${item.name} · vinculado ao Estoque`}>
+                {item.name}
+                {item.unit && <small> · {item.unit}</small>}
+              </span>
+            ) : (
+              <span className="calc-item-free">
+                <input
+                  className="calc-item-name"
+                  value={item.name}
+                  placeholder={suggestions[items.length % suggestions.length] ?? 'Item'}
+                  onChange={(event) => update(item.id, { name: event.target.value })}
+                  aria-label="Item"
+                  title={stock ? 'Item livre: fora do Estoque, não dá baixa' : undefined}
+                />
+                {stock &&
+                  (linkable ? (
+                    <button
+                      type="button"
+                      className="calc-item-link"
+                      title={`Vincular a “${linkable.name}” do Estoque`}
+                      onClick={() =>
+                        update(item.id, {
+                          name: linkable.name,
+                          unitCost: linkable.costPerUnit,
+                          materialId: linkable.id,
+                          unit: linkable.unit,
+                        })
+                      }
+                    >
+                      vincular
+                    </button>
+                  ) : (
+                    <em className="calc-item-tag">livre</em>
+                  ))}
+              </span>
+            )}
             <DraftNumberInput
-              className="calc-item-cost"
-              value={item.unitCost}
-              onChange={(value) => update(item.id, { unitCost: value })}
-              decimals={2}
-              ariaLabel="Custo unitário"
+              className="calc-item-qty"
+              value={item.quantity}
+              onChange={(value) => update(item.id, { quantity: value })}
+              ariaLabel="Quantidade"
             />
-          )}
-          <button
-            type="button"
-            className="calc-item-remove"
-            aria-label="Remover item"
-            onClick={() => onChange(items.filter((row) => row.id !== item.id))}
-          >
-            ×
-          </button>
-        </div>
-      ))}
-      <button
-        type="button"
-        className="tiny-btn"
-        onClick={() =>
-          onChange([
-            ...items,
-            { id: `line-${Date.now()}-${items.length}`, name: '', quantity: 1, unitCost: 0 },
-          ])
-        }
-      >
-        + Adicionar item
-      </button>
+            {item.materialId ? (
+              <span className="calc-item-static calc-item-static-cost" title="Custo atual do Estoque">
+                {brl(item.unitCost)}
+              </span>
+            ) : (
+              <DraftNumberInput
+                className="calc-item-cost"
+                value={item.unitCost}
+                onChange={(value) => update(item.id, { unitCost: value })}
+                decimals={2}
+                ariaLabel="Custo unitário"
+              />
+            )}
+            <button
+              type="button"
+              className="calc-item-remove"
+              aria-label="Remover item"
+              onClick={() => onChange(items.filter((row) => row.id !== item.id))}
+            >
+              ×
+            </button>
+          </div>
+        )
+      })}
+      {stock ? (
+        <StockSearch
+          stock={stock}
+          linkedIds={linkedIds}
+          label={`Adicionar a ${title} do Estoque`}
+          onPickStock={(material) =>
+            addRow({
+              name: material.name,
+              quantity: 1,
+              unitCost: material.costPerUnit,
+              materialId: material.id,
+              unit: material.unit,
+            })
+          }
+          onPickFree={(name) => addRow({ name, quantity: 1, unitCost: 0 })}
+        />
+      ) : (
+        <button
+          type="button"
+          className="tiny-btn"
+          onClick={() => addRow({ name: '', quantity: 1, unitCost: 0 })}
+        >
+          + Adicionar item
+        </button>
+      )}
     </div>
   )
 }
@@ -617,25 +809,12 @@ export function PricingCalculator({
   }
 
   const aggregateMaterials = materials.filter((material) => material.category === 'aggregate')
-  const availableAggregates = aggregateMaterials.filter(
-    (material) => !inputs.aggregates.some((item) => item.materialId === material.id),
-  )
-
-  function addAggregate(materialId: string) {
-    const material = aggregateMaterials.find((item) => item.id === materialId)
-    if (!material) return
-    set('aggregates', [
-      ...inputs.aggregates,
-      {
-        id: `agg-${material.id}-${Date.now()}`,
-        name: material.name,
-        quantity: 1,
-        unitCost: material.costPerUnit,
-        materialId: material.id,
-        unit: material.unit,
-      },
-    ])
-  }
+  // Itens livres (fora do Estoque) só são gravados com a permissão do usuário.
+  const freeItems = [...freeLineItems(inputs.aggregates), ...freeLineItems(inputs.finishing)]
+  const freeKey = freeItems.map((item) => `${item.id}:${item.name.trim()}`).join('|')
+  // Guarda quais itens livres o usuário viu no aviso; mudou a lista, pergunta de novo.
+  const [askedFreeKey, setAskedFreeKey] = useState('')
+  const confirmFree = freeItems.length > 0 && askedFreeKey === freeKey
 
   async function save(event: FormEvent) {
     event.preventDefault()
@@ -644,6 +823,11 @@ export function PricingCalculator({
       setError('Informe o nome do produto.')
       return
     }
+    if (freeItems.length && !confirmFree) {
+      setAskedFreeKey(freeKey)
+      return
+    }
+    setAskedFreeKey('')
     setSaving(true)
     setError('')
     setMessage('')
@@ -836,35 +1020,20 @@ export function PricingCalculator({
             items={inputs.aggregates}
             suggestions={['Corrente de chaveiro', 'Ímã', 'Parafuso', 'Inserto']}
             onChange={(items) => set('aggregates', items)}
+            stock={aggregateMaterials}
           />
-          <div className="calc-stock-picker">
-            <select
-              value=""
-              onChange={(event) => {
-                const materialId = event.target.value
-                if (materialId) addAggregate(materialId)
-              }}
-              aria-label="Adicionar agregado do estoque"
-            >
-              <option value="">Adicionar do estoque…</option>
-              {availableAggregates.map((material) => (
-                <option key={material.id} value={material.id}>
-                  {material.name} · {material.currentStock} {material.unit} ·{' '}
-                  {brl(material.costPerUnit)}/{material.unit}
-                </option>
-              ))}
-            </select>
-            <small>
-              O custo e o nome vêm do Estoque e ficam travados; a baixa acontece ao concluir o job.
-            </small>
-          </div>
           <LineItemsEditor
             title="Acabamento e embalagem"
             hint="Consumíveis de acabamento e expedição por peça."
             items={inputs.finishing}
             suggestions={['Primer', 'Tinta', 'Verniz', 'Caixa']}
             onChange={(items) => set('finishing', items)}
+            stock={aggregateMaterials}
           />
+          <p className="calc-hint calc-stock-note">
+            Itens do Estoque ficam com nome e custo travados e dão baixa ao concluir o job. Item
+            livre entra só no custo, e o salvamento pede sua confirmação.
+          </p>
         </section>
 
         <section className="calc-card">
@@ -1118,8 +1287,30 @@ export function PricingCalculator({
             </p>
           )}
           {message && <p className="modal-hint">{message}</p>}
+          {confirmFree && (
+            <div className="calc-free-confirm" role="alertdialog" aria-label="Confirmar itens livres">
+              <p>
+                {freeItems.length === 1
+                  ? 'Este produto tem 1 item fora do Estoque:'
+                  : `Este produto tem ${freeItems.length} itens fora do Estoque:`}{' '}
+                <strong>{freeItems.map((item) => item.name.trim() || 'sem nome').join(', ')}</strong>.
+                Eles entram no custo, mas não dão baixa no Estoque. Salvar mesmo assim?
+              </p>
+              <div className="calc-free-actions">
+                <button type="button" className="tiny-btn" onClick={() => setAskedFreeKey('')}>
+                  Voltar e revisar
+                </button>
+              </div>
+            </div>
+          )}
           <button type="submit" className="primary" disabled={saving || result.invalidPct}>
-            {saving ? 'Salvando…' : product ? 'Salvar nova versão' : 'Salvar como produto'}
+            {saving
+              ? 'Salvando…'
+              : confirmFree
+                ? 'Sim, salvar com itens livres'
+                : product
+                  ? 'Salvar nova versão'
+                  : 'Salvar como produto'}
           </button>
         </form>
       </aside>

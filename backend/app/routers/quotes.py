@@ -12,6 +12,8 @@ from ..auth import current_user
 from ..db import db_dep
 from ..stages import CRM_STAGE_KEYS, stage_label
 from ._common import confirmed, error, json_body, new_id, now_ms, num, text
+from ..component_usage import copy_product_components
+from ..filament_usage import material_label
 from .jobs import copy_product_checklist, remove_job
 
 router = APIRouter()
@@ -127,12 +129,14 @@ def insert_items(conn: sqlite3.Connection, owner: str, quote_id: str, items: lis
 def open_production_card(
     conn: sqlite3.Connection, owner: str, quote: sqlite3.Row, now: int
 ) -> None:
-    """Orçamento que entra em produção abre um card na primeira fase da linha.
+    """Orçamento que entra em produção abre um job por item na primeira fase.
 
-    O card nasce em "Pendentes" com o total vendido e os itens do orçamento.
-    Cada orçamento tem no máximo um card. Se o negócio voltar para uma fase
-    anterior, o card sai da produção (veja `production_jobs_to_remove`); ao
-    voltar para "Produzindo", nasce um card novo em "Pendentes".
+    Cada item vira um card em "Pendentes" com o próprio produto, filamento,
+    gramas (peso × peças), tempo (horas × peças, em minutos), ficha de
+    agregados (× peças) e checklist. Assim cada peça tem máquina, tempo e falha
+    próprios e concluir baixa exatamente o que foi vendido. Se o negócio voltar
+    para uma fase anterior, os cards saem da produção (veja
+    `production_jobs_to_remove`); ao voltar para "Produzindo", nascem de novo.
     """
     existing = conn.execute(
         "SELECT id FROM print_jobs WHERE owner_sub = ? AND quote_id = ? LIMIT 1",
@@ -141,7 +145,7 @@ def open_production_card(
     if existing is not None:
         return
     items = conn.execute(
-        "SELECT description, quantity, product_id FROM quote_items "
+        "SELECT description, quantity, unit_price, total, product_id FROM quote_items "
         "WHERE owner_sub = ? AND quote_id = ? ORDER BY created_at ASC",
         (owner, quote["id"]),
     ).fetchall()
@@ -152,52 +156,69 @@ def open_production_card(
             (quote["company_id"], owner),
         ).fetchone()
     customer_name = company["name"] if company is not None else None
-    name = f"{quote['number']} · {customer_name}" if customer_name else quote["number"]
-    description = " · ".join(
-        f"{item['description']} ×{item['quantity']:g}" for item in items
-    )[:400]
-    # O checklist do produto só é copiado quando o orçamento tem um produto só.
-    products = {item["product_id"] for item in items if item["product_id"]}
-    product_id = next(iter(products)) if len(products) == 1 else None
-    cost_price = 0.0
-    for current in products:
-        product = conn.execute(
-            "SELECT cost_price FROM products WHERE id = ? AND owner_sub = ?",
-            (current, owner),
-        ).fetchone()
-        if product is None:
-            continue
-        pieces = sum(item["quantity"] for item in items if item["product_id"] == current)
-        cost_price += float(product["cost_price"] or 0) * pieces
-    job_id = new_id()
-    conn.execute(
-        "INSERT INTO print_jobs (id, owner_sub, name, description, status, stage, priority, "
-        "material, filament_used, print_time, volume_used, final_weight, sell_price, cost_price, "
-        "customer_name, company_id, product_id, quote_id, started_at, completed_at, created_at, "
-        "updated_at) VALUES (?, ?, ?, ?, 'pending', 'pending', 'normal', NULL, 0, 0, 0, 0, ?, "
-        "?, ?, ?, ?, ?, NULL, NULL, ?, ?)",
-        (
-            job_id,
-            owner,
-            name,
-            description or None,
-            float(quote["total"] or 0),
-            cost_price,
-            customer_name,
-            quote["company_id"],
-            product_id,
-            quote["id"],
-            now,
-            now,
-        ),
-    )
-    if product_id:
-        copy_product_checklist(conn, owner, product_id, job_id, now)
-    conn.execute(
-        "INSERT INTO job_stage_events (id, owner_sub, print_job_id, from_stage, to_stage, "
-        "entered_at, created_at) VALUES (?, ?, ?, NULL, 'pending', ?, ?)",
-        (new_id(), owner, job_id, now, now),
-    )
+    base_name = f"{quote['number']} · {customer_name}" if customer_name else quote["number"]
+    if not items:
+        # Orçamento sem itens (rascunho): um card vazio, como antes.
+        items = [None]
+    for item in items:
+        pieces = float(item["quantity"] or 0) if item is not None else 0.0
+        pieces = pieces if pieces > 0 else 1.0
+        description = (
+            f"{item['description']} ×{pieces:g}"[:400] if item is not None else None
+        )
+        name = base_name if len(items) == 1 or item is None else f"{base_name} · {item['description']}"
+        sell_price = (
+            float(item["total"] or 0) if item is not None else float(quote["total"] or 0)
+        )
+        product_id = item["product_id"] if item is not None else None
+        product = None
+        if product_id:
+            product = conn.execute(
+                "SELECT id, material_id, weight_g, print_hours, cost_price FROM products "
+                "WHERE id = ? AND owner_sub = ?",
+                (product_id, owner),
+            ).fetchone()
+            if product is None:
+                product_id = None
+        material_id = product["material_id"] if product is not None else None
+        material = material_label(conn, owner, material_id) if material_id else None
+        grams = float(product["weight_g"] or 0) * pieces if product is not None else 0.0
+        minutes = float(product["print_hours"] or 0) * 60 * pieces if product is not None else 0.0
+        cost_price = float(product["cost_price"] or 0) * pieces if product is not None else 0.0
+        job_id = new_id()
+        conn.execute(
+            "INSERT INTO print_jobs (id, owner_sub, name, description, status, stage, priority, "
+            "material, material_id, filament_used, print_time, volume_used, final_weight, "
+            "sell_price, cost_price, customer_name, company_id, product_id, quote_id, "
+            "started_at, completed_at, created_at, updated_at) VALUES (?, ?, ?, ?, 'pending', "
+            "'pending', 'normal', ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)",
+            (
+                job_id,
+                owner,
+                name[:200],
+                description,
+                material,
+                material_id,
+                grams,
+                minutes,
+                sell_price,
+                cost_price,
+                customer_name,
+                quote["company_id"],
+                product_id,
+                quote["id"],
+                now,
+                now,
+            ),
+        )
+        if product_id:
+            copy_product_checklist(conn, owner, product_id, job_id, now)
+            copy_product_components(conn, owner, product_id, job_id, now, pieces)
+        conn.execute(
+            "INSERT INTO job_stage_events (id, owner_sub, print_job_id, from_stage, to_stage, "
+            "entered_at, created_at) VALUES (?, ?, ?, NULL, 'pending', ?, ?)",
+            (new_id(), owner, job_id, now, now),
+        )
 
 
 def production_jobs_to_remove(

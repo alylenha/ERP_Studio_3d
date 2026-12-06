@@ -11,16 +11,27 @@ from fastapi.responses import JSONResponse
 from ..auth import current_user
 from ..db import db_dep
 from ._common import confirmed, error, json_body, new_id, now_ms, num, text
+from .payables import (
+    cancel_payable,
+    create_payable,
+    get_payable,
+    map_payable,
+    pay_payable,
+    set_payable_amount,
+)
 
 router = APIRouter()
 
 MATERIAL_LOT_SELECT = (
     "SELECT l.id, l.material_id, l.supplier_id, l.code, l.quantity, l.remaining_quantity, "
     "l.unit, l.total_cost, l.purchased_at, l.notes, l.created_at, l.updated_at, "
-    "m.name AS material_name, s.name AS supplier_name "
+    "l.status, l.expected_at, l.received_at, l.payable_id, "
+    "m.name AS material_name, m.category AS material_category, s.name AS supplier_name, "
+    "p.status AS payable_status, p.due_date AS payable_due_date "
     "FROM material_lots l "
     "LEFT JOIN materials m ON m.id = l.material_id AND m.owner_sub = l.owner_sub "
     "LEFT JOIN suppliers s ON s.id = l.supplier_id AND s.owner_sub = l.owner_sub "
+    "LEFT JOIN payables p ON p.id = l.payable_id AND p.owner_sub = l.owner_sub "
     "WHERE l.owner_sub = ?"
 )
 
@@ -50,9 +61,26 @@ def map_material_lot(row: sqlite3.Row) -> dict:
         "unitCost": (row["total_cost"] / quantity) if quantity > 0 else 0,
         "purchasedAt": row["purchased_at"],
         "notes": row["notes"],
+        # ordered = aguardando chegada; received = no estoque; cancelled.
+        "status": row["status"] or "received",
+        "expectedAt": row["expected_at"],
+        "receivedAt": row["received_at"],
+        "payableId": row["payable_id"],
+        "payableStatus": row["payable_status"],
+        "payableDueDate": row["payable_due_date"],
         "createdAt": row["created_at"],
         "updatedAt": row["updated_at"],
     }
+
+
+def _lot(conn: sqlite3.Connection, owner: str, lot_id: str) -> sqlite3.Row | None:
+    return conn.execute(f"{MATERIAL_LOT_SELECT} AND l.id = ?", (owner, lot_id)).fetchone()
+
+
+def _purchase_description(material_name: str, category: str | None, code: str) -> str:
+    kind = "filamento" if (category or "filament") == "filament" else "material"
+    label = material_name if code == material_name else f"{material_name} ({code})"
+    return f"Compra de {kind}: {label}"[:200]
 
 
 def map_production_lot(row: sqlite3.Row) -> dict:
@@ -127,6 +155,28 @@ async def create_material_lot(
         ).fetchone()
         if supplier is None:
             return error("Fornecedor não encontrado.")
+    status = body.get("status") or "received"
+    if status not in ("ordered", "received"):
+        return error("Status da compra inválido.")
+    payment = body.get("payment") if isinstance(body.get("payment"), dict) else {}
+    payment_mode = payment.get("mode") or "none"
+    if payment_mode not in ("none", "paid", "pending"):
+        return error("Forma de lançamento no financeiro inválida.")
+    if payment_mode != "none":
+        if not supplier_id:
+            return error("Selecione o fornecedor para lançar a compra no financeiro.")
+        if total_cost <= 0:
+            return error("Informe o valor da compra para lançar no financeiro.")
+    if payment_mode == "paid":
+        account_id = payment.get("cash_account_id")
+        if not isinstance(account_id, str) or conn.execute(
+            "SELECT 1 FROM cash_accounts WHERE id = ? AND owner_sub = ?", (account_id, owner)
+        ).fetchone() is None:
+            return error("Selecione o caixa de onde saiu o pagamento.")
+    due_date = num(payment.get("due_date"))
+    if payment_mode == "pending" and due_date is None:
+        return error("Informe o vencimento da conta a pagar.")
+    expected_at = num(body.get("expected_at"))
     code = (text(body.get("code")) or material["name"])[:40]
     # O lote sempre usa a unidade do cadastro: filamento em gramas, agregado em
     # unidades (ou kg, m...). Assim estoque e compra falam a mesma língua.
@@ -134,6 +184,7 @@ async def create_material_lot(
     purchased_at = num(body.get("purchased_at"))
     now = now_ms()
     lot_id = new_id()
+    received = status == "received"
     row = {
         "material_id": material["id"],
         "material_name": material["name"],
@@ -141,19 +192,24 @@ async def create_material_lot(
         "supplier_name": None,
         "code": code,
         "quantity": quantity,
-        "remaining_quantity": quantity,
+        # Pedido ainda não chegou: nada disponível para consumo.
+        "remaining_quantity": quantity if received else 0,
         "unit": unit,
         "total_cost": total_cost,
         "purchased_at": int(purchased_at) if purchased_at is not None else now,
         "notes": text(body.get("notes")),
+        "status": status,
+        "expected_at": int(expected_at) if expected_at is not None and not received else None,
+        "received_at": now if received else None,
         "created_at": now,
         "updated_at": now,
         "id": lot_id,
     }
     conn.execute(
         "INSERT INTO material_lots (id, owner_sub, material_id, supplier_id, code, quantity, "
-        "remaining_quantity, unit, total_cost, purchased_at, notes, created_at, updated_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "remaining_quantity, unit, total_cost, purchased_at, notes, status, expected_at, "
+        "received_at, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             lot_id,
             owner,
@@ -166,17 +222,43 @@ async def create_material_lot(
             row["total_cost"],
             row["purchased_at"],
             row["notes"],
+            row["status"],
+            row["expected_at"],
+            row["received_at"],
             now,
             now,
         ),
     )
-    # Comprar um lote aumenta o estoque do material.
-    conn.execute(
-        "UPDATE materials SET current_stock = current_stock + ?, updated_at = ? "
-        "WHERE id = ? AND owner_sub = ?",
-        (quantity, now, material["id"], owner),
-    )
-    return JSONResponse({"material_lot": map_material_lot(row)}, status_code=201)
+    if received:
+        # Comprar um lote que já chegou aumenta o estoque do material.
+        conn.execute(
+            "UPDATE materials SET current_stock = current_stock + ?, updated_at = ? "
+            "WHERE id = ? AND owner_sub = ?",
+            (quantity, now, material["id"], owner),
+        )
+    if payment_mode != "none":
+        payable_id = create_payable(
+            conn,
+            owner,
+            description=_purchase_description(material["name"], material["category"], code),
+            amount=total_cost,
+            supplier_id=supplier_id,
+            due_date=int(due_date) if due_date is not None else row["purchased_at"],
+            category="Filamento" if material["category"] == "filament" else "Materiais",
+            material_lot_id=lot_id,
+        )
+        conn.execute(
+            "UPDATE material_lots SET payable_id = ? WHERE id = ? AND owner_sub = ?",
+            (payable_id, lot_id, owner),
+        )
+        if payment_mode == "paid":
+            problem = pay_payable(
+                conn, owner, payable_id, payment["cash_account_id"], row["purchased_at"]
+            )
+            if problem:
+                conn.rollback()
+                return problem
+    return JSONResponse({"material_lot": map_material_lot(_lot(conn, owner, lot_id))}, status_code=201)
 
 
 @router.patch("/api/material-lots/{lot_id}")
@@ -191,12 +273,17 @@ async def update_material_lot(
         return error("Dados inválidos.")
     owner = user["sub"]
     existing = conn.execute(
-        "SELECT id FROM material_lots WHERE id = ? AND owner_sub = ?", (lot_id, owner)
+        "SELECT id, payable_id, status FROM material_lots WHERE id = ? AND owner_sub = ?",
+        (lot_id, owner),
     ).fetchone()
     if existing is None:
         return error("Lote não encontrado.", 404)
     updates: list[str] = []
     values: list[Any] = []
+    if "expected_at" in body:
+        expected = num(body.get("expected_at"))
+        updates.append("expected_at = ?")
+        values.append(int(expected) if expected is not None else None)
     if "code" in body:
         updates.append("code = ?")
         values.append(str(body.get("code") or "").strip()[:40] or "Lote")
@@ -233,8 +320,10 @@ async def update_material_lot(
         f"UPDATE material_lots SET {', '.join(updates)} WHERE id = ? AND owner_sub = ?",
         tuple(values),
     )
-    row = conn.execute(f"{MATERIAL_LOT_SELECT} AND l.id = ?", (owner, lot_id)).fetchone()
-    return {"material_lot": map_material_lot(row)}
+    if "total_cost" in body and existing["payable_id"]:
+        # O financeiro acompanha o valor da compra.
+        set_payable_amount(conn, owner, existing["payable_id"], float(body["total_cost"]))
+    return {"material_lot": map_material_lot(_lot(conn, owner, lot_id))}
 
 
 @router.delete("/api/material-lots/{lot_id}")
@@ -249,12 +338,17 @@ async def delete_material_lot(
         return error('Digite "apagar" para confirmar a exclusão.')
     owner = user["sub"]
     lot = conn.execute(
-        "SELECT id, material_id, remaining_quantity FROM material_lots "
+        "SELECT id, material_id, remaining_quantity, status, payable_id FROM material_lots "
         "WHERE id = ? AND owner_sub = ?",
         (lot_id, owner),
     ).fetchone()
     if lot is None:
         return error("Lote não encontrado.", 404)
+    payable = get_payable(conn, owner, lot["payable_id"]) if lot["payable_id"] else None
+    if payable is not None and payable["status"] == "paid" and lot["status"] == "ordered":
+        return error(
+            "Este pedido já foi pago. Cancele o pedido (gera o estorno) antes de excluí-lo.", 409
+        )
     consumed = conn.execute(
         "SELECT 1 FROM production_lot_materials WHERE material_lot_id = ? AND owner_sub = ? "
         "UNION ALL SELECT 1 FROM job_component_consumptions "
@@ -273,6 +367,18 @@ async def delete_material_lot(
         )
     remaining = lot["remaining_quantity"] or 0
     conn.execute("DELETE FROM material_lots WHERE id = ? AND owner_sub = ?", (lot_id, owner))
+    if payable is not None:
+        if payable["status"] == "open":
+            # Compromisso de uma compra que deixou de existir.
+            conn.execute(
+                "DELETE FROM payables WHERE id = ? AND owner_sub = ?", (payable["id"], owner)
+            )
+        else:
+            # Pagamento real: fica no financeiro, só perde o vínculo com o lote.
+            conn.execute(
+                "UPDATE payables SET material_lot_id = NULL WHERE id = ? AND owner_sub = ?",
+                (payable["id"], owner),
+            )
     if lot["material_id"]:
         conn.execute(
             "UPDATE materials SET current_stock = CASE WHEN current_stock - ? < 0 "
@@ -280,6 +386,90 @@ async def delete_material_lot(
             (remaining, remaining, now_ms(), lot["material_id"], owner),
         )
     return {"ok": True}
+
+
+@router.post("/api/material-lots/{lot_id}/receive")
+async def receive_material_lot(
+    lot_id: str,
+    request: Request,
+    conn: sqlite3.Connection = Depends(db_dep),
+    user: dict = Depends(current_user),
+):
+    """Pedido chegou: confirma quantidade e valor e só então soma no estoque."""
+    body: Any = await json_body(request)
+    if body is None:
+        body = {}
+    if not isinstance(body, dict):
+        return error("Dados inválidos.")
+    owner = user["sub"]
+    lot = conn.execute(
+        "SELECT id, material_id, quantity, total_cost, status, payable_id FROM material_lots "
+        "WHERE id = ? AND owner_sub = ?",
+        (lot_id, owner),
+    ).fetchone()
+    if lot is None:
+        return error("Lote não encontrado.", 404)
+    if lot["status"] != "ordered":
+        return error("Só um pedido aguardando chegada pode ser recebido.", 409)
+    quantity = num(body.get("quantity"), float(lot["quantity"] or 0))
+    if quantity is None or quantity <= 0:
+        return error("Informe a quantidade que chegou.")
+    total_cost = num(body.get("total_cost"), float(lot["total_cost"] or 0))
+    if total_cost is None or total_cost < 0:
+        return error("O custo total não pode ser negativo.")
+    received_at = num(body.get("received_at"))
+    now = now_ms()
+    conn.execute(
+        "UPDATE material_lots SET status = 'received', quantity = ?, remaining_quantity = ?, "
+        "total_cost = ?, received_at = ?, updated_at = ? WHERE id = ? AND owner_sub = ?",
+        (
+            quantity,
+            quantity,
+            total_cost,
+            int(received_at) if received_at is not None else now,
+            now,
+            lot_id,
+            owner,
+        ),
+    )
+    if lot["material_id"]:
+        conn.execute(
+            "UPDATE materials SET current_stock = current_stock + ?, updated_at = ? "
+            "WHERE id = ? AND owner_sub = ?",
+            (quantity, now, lot["material_id"], owner),
+        )
+    if lot["payable_id"] and abs(total_cost - float(lot["total_cost"] or 0)) > 1e-9:
+        set_payable_amount(conn, owner, lot["payable_id"], total_cost)
+    return {"material_lot": map_material_lot(_lot(conn, owner, lot_id))}
+
+
+@router.post("/api/material-lots/{lot_id}/cancel")
+def cancel_material_lot(
+    lot_id: str,
+    conn: sqlite3.Connection = Depends(db_dep),
+    user: dict = Depends(current_user),
+):
+    """Pedido cancelado: nunca entra no estoque; o financeiro é cancelado ou estornado."""
+    owner = user["sub"]
+    lot = conn.execute(
+        "SELECT id, status, payable_id FROM material_lots WHERE id = ? AND owner_sub = ?",
+        (lot_id, owner),
+    ).fetchone()
+    if lot is None:
+        return error("Lote não encontrado.", 404)
+    if lot["status"] != "ordered":
+        return error("Só um pedido aguardando chegada pode ser cancelado.", 409)
+    conn.execute(
+        "UPDATE material_lots SET status = 'cancelled', remaining_quantity = 0, updated_at = ? "
+        "WHERE id = ? AND owner_sub = ?",
+        (now_ms(), lot_id, owner),
+    )
+    payable = None
+    if lot["payable_id"]:
+        cancel_payable(conn, owner, lot["payable_id"])
+        row = get_payable(conn, owner, lot["payable_id"])
+        payable = map_payable(row) if row else None
+    return {"material_lot": map_material_lot(_lot(conn, owner, lot_id)), "payable": payable}
 
 
 # ----------------------------------------------------- lotes de produção
@@ -465,12 +655,14 @@ async def consume_material(
     if production_lot is None:
         return error("Lote de produção não encontrado.", 404)
     material_lot = conn.execute(
-        "SELECT id, material_id, quantity, remaining_quantity, total_cost FROM material_lots "
-        "WHERE id = ? AND owner_sub = ?",
+        "SELECT id, material_id, quantity, remaining_quantity, total_cost, status "
+        "FROM material_lots WHERE id = ? AND owner_sub = ?",
         (body.get("material_lot_id"), owner),
     ).fetchone()
     if material_lot is None:
         return error("Selecione um lote de compra.")
+    if (material_lot["status"] or "received") != "received":
+        return error("Este lote ainda não chegou (ou foi cancelado): não pode ser consumido.", 409)
     quantity = num(body.get("quantity"))
     if quantity is None or quantity <= 0:
         return error("Informe a quantidade consumida.")

@@ -35,6 +35,7 @@ from .routers import (
     inventory,
     invoices,
     jobs,
+    payables,
     photos,
     pricing,
     products,
@@ -265,6 +266,7 @@ app.include_router(invoices.router)
 app.include_router(extras.router)
 app.include_router(jobs.router)
 app.include_router(inventory.router)
+app.include_router(payables.router)
 app.include_router(products.router)
 app.include_router(pricing.router)
 app.include_router(quotes.router)

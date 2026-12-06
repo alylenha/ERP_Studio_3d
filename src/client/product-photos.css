@@ -44,7 +44,7 @@
 
 .photos-grid.dragging {
   background: rgba(255, 255, 255, 0.12);
-  box-shadow: 0 0 0 2px #fff;
+  box-shadow: 0 0 0 2px var(--card);
 }
 
 .photo-card {
@@ -86,7 +86,7 @@
   position: absolute;
   top: 6px;
   left: 6px;
-  background: #fff;
+  background: var(--card);
   color: var(--indigo);
   font-size: 9.5px;
   font-weight: 600;
@@ -164,7 +164,7 @@
 }
 
 .photo-drop:hover:not(:disabled) {
-  border-color: #fff;
+  border-color: var(--card);
   color: #fff;
   background: rgba(255, 255, 255, 0.08);
 }
@@ -261,7 +261,7 @@
 /* Mais específico que `.version-block .tiny-btn` (style.css carrega depois). */
 .photo-viewer .photo-viewer-actions .tiny-btn {
   background: var(--indigo-soft);
-  color: #4b4ccb;
+  color: var(--accent-ink);
 }
 
 .photo-viewer-actions .tiny-btn {

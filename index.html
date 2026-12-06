@@ -5,9 +5,22 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta
       name="description"
-      content="Filamenta — ERP para empresas de impressão 3D: finanças, CRM, produção e estoque."
+      content="PatoBoia Studio — ERP de impressão 3D: finanças, CRM, produção e estoque."
     />
-    <title>Filamenta · ERP de Impressão 3D</title>
+    <title>PatoBoia Studio · ERP de Impressão 3D</title>
+    <link rel="icon" type="image/png" href="/src/client/brand/favicon-64.png" />
+    <script>
+      // Aplica o tema salvo antes do primeiro desenho (evita piscar).
+      ;(function () {
+        var t = 'dark'
+        try {
+          var s = localStorage.getItem('filamenta-theme')
+          if (s === 'light' || s === 'dark') t = s
+        } catch (e) {}
+        document.documentElement.dataset.theme = t
+        document.documentElement.style.colorScheme = t
+      })()
+    </script>
   </head>
   <body>
     <div id="root"></div>

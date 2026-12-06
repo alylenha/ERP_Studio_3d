@@ -65,6 +65,7 @@ def map_contact(row: sqlite3.Row) -> dict:
         "phone": row["phone"],
         "role": row["role"],
         "companyId": row["company_id"],
+        "partnerId": row["company_id"],
         "createdAt": row["created_at"],
         "updatedAt": row["updated_at"],
     }
@@ -323,6 +324,7 @@ async def create_contact(
                 "phone": contact["phone"],
                 "role": contact["role"],
                 "companyId": contact["company_id"],
+                "partnerId": contact["company_id"],
                 "createdAt": now,
                 "updatedAt": now,
             }

@@ -35,9 +35,16 @@ def sync_product_components(
     inputs: Any,
     now: int,
 ) -> int:
-    """Sincroniza a ficha técnica com os agregados ligados ao estoque."""
+    """Sincroniza a ficha técnica com os itens ligados ao estoque.
+
+    Entram os insumos agregados e os itens de acabamento/embalagem que têm
+    `materialId`. Itens livres (sem vínculo) só contam no custo.
+    """
     data = _inputs_dict(inputs)
-    aggregates = data.get("aggregates") if isinstance(data.get("aggregates"), list) else []
+    aggregates = []
+    for key in ("aggregates", "finishing"):
+        if isinstance(data.get(key), list):
+            aggregates.extend(data[key])
     conn.execute(
         "DELETE FROM product_components WHERE owner_sub = ? AND product_id = ?",
         (owner, product_id),
@@ -72,8 +79,13 @@ def copy_product_components(
     product_id: str,
     job_id: str,
     now: int,
+    pieces: float = 1.0,
 ) -> int:
-    """Copia a ficha do produto para o job, com nome/unidade/custo da época."""
+    """Copia a ficha do produto para o job, com nome/unidade/custo da época.
+
+    `pieces` multiplica a ficha (ficha é por peça; o job do orçamento faz N peças).
+    """
+    factor = pieces if pieces and pieces > 0 else 1.0
     rows = conn.execute(
         "SELECT pc.material_id, pc.quantity, pc.position, m.name, m.unit, m.cost_per_unit "
         "FROM product_components pc "
@@ -94,7 +106,7 @@ def copy_product_components(
                 row["material_id"],
                 row["name"],
                 row["unit"] or "un",
-                row["quantity"] or 0,
+                (row["quantity"] or 0) * factor,
                 row["cost_per_unit"] or 0,
                 row["position"] or 0,
                 now,

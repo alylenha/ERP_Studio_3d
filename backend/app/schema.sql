@@ -172,6 +172,7 @@ CREATE TABLE IF NOT EXISTS materials (
     color_name TEXT,
     color_hex TEXT,
     spool_weight_g REAL,
+    spool_price REAL,
     supplier TEXT,
     reorder_point INTEGER NOT NULL DEFAULT 0,
     location TEXT,
@@ -251,9 +252,35 @@ CREATE TABLE IF NOT EXISTS material_lots (
     total_cost REAL NOT NULL DEFAULT 0,
     purchased_at INTEGER NOT NULL,
     notes TEXT,
+    status TEXT NOT NULL DEFAULT 'received',
+    expected_at INTEGER,
+    received_at INTEGER,
+    payable_id TEXT,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   );
+
+-- Contas a pagar: compromisso com fornecedor. Só vira saída no caixa
+-- (cash_movements) quando é marcada como paga.
+CREATE TABLE IF NOT EXISTS payables (
+    id TEXT PRIMARY KEY,
+    owner_sub TEXT NOT NULL,
+    description TEXT NOT NULL,
+    amount REAL NOT NULL DEFAULT 0,
+    category TEXT,
+    supplier_id TEXT,
+    due_date INTEGER,
+    status TEXT NOT NULL DEFAULT 'open',
+    paid_at INTEGER,
+    cash_movement_id TEXT,
+    refund_movement_id TEXT,
+    material_lot_id TEXT,
+    notes TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+
+CREATE INDEX IF NOT EXISTS payables_owner_due ON payables(owner_sub, status, due_date);
 
 CREATE TABLE IF NOT EXISTS production_lots (
     id TEXT PRIMARY KEY,

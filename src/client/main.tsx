@@ -16,6 +16,7 @@ import type {
   RecurringInvoice,
   RecurringInvoiceOccurrence,
   MaterialLot,
+  Payable,
   Product,
   ProductVersion,
   ProductionLot,
@@ -54,9 +55,13 @@ import {
 import { AssistantDock } from './ai'
 import { QuoteDocument, compositionFor } from './quote-document'
 import { FilamentChart } from './filament-chart'
-import { QualityPanel } from './quality'
+import { QualityPanel, QuickFailureModal, canQuickReportFailure } from './quality'
 import { ProductAvatar, ProductPhotos } from './product-photos'
+import { ThemeToggle } from './theme'
+import patoboiaWordmark from './brand/patoboia-wordmark.png'
+import patoboiaPato from './brand/patoboia-pato.png'
 import './style.css'
+import './theme.css'
 
 type Module = 'dashboard' | 'financeiro' | 'crm' | 'production' | 'inventory'
 type InventoryView = 'filaments' | 'aggregates' | 'lots'
@@ -79,7 +84,7 @@ const filamentStockRatio = (material: Material) => {
   return Math.max(0, Math.min(100, (material.currentStock / reference) * 100))
 }
 type ProductionView = 'queue' | 'calculator' | 'products' | 'quality'
-type FinanceView = 'fluxo' | 'cobrancas' | 'contas'
+type FinanceView = 'fluxo' | 'cobrancas' | 'apagar' | 'contas'
 type StatusFilter = 'all' | 'draft' | 'unpaid' | 'paid'
 type MovementFilter = 'all' | 'in' | 'out'
 type FinanceSubtypeFilter = 'all' | 'in' | 'out' | 'invoice' | 'movement'
@@ -283,6 +288,31 @@ const toNumber = (raw: string) => {
   return Number.isFinite(parsed) ? parsed : 0
 }
 
+// Nome padrão do filamento: marca + tipo + acabamento + cor, sem partes vazias.
+// O acabamento "comum" fica de fora (não diferencia nada).
+const defaultFilamentName = (values: Record<string, string>) =>
+  [
+    values.brand?.trim(),
+    values.filament_type?.trim().toUpperCase(),
+    values.finish && values.finish !== 'comum'
+      ? FILAMENT_FINISHES.find((finish) => finish.value === values.finish)?.label ?? values.finish
+      : '',
+    values.color_name?.trim(),
+  ]
+    .filter(Boolean)
+    .join(' ')
+
+// Custo por grama do filamento: preço do rolo ÷ peso do rolo em gramas.
+const spoolCostPerGram = (values: Record<string, string>) => {
+  const price = toNumber(values.spool_price?.trim() || '0')
+  const weight = toNumber(values.spool_weight_g?.trim() || '0')
+  if (price <= 0 || weight <= 0) return ''
+  return (price / weight).toLocaleString('pt-BR', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 4,
+  })
+}
+
 const isPaid = (invoice: Invoice) => ['paid', 'paga', 'pago'].includes(invoice.status.toLowerCase())
 const isDraft = (invoice: Invoice) =>
   ['draft', 'rascunho'].includes(invoice.status.toLowerCase())
@@ -471,6 +501,14 @@ type Field = {
   required?: boolean
   placeholder?: string
   defaultValue?: string
+  // Campo calculado a partir dos outros: aparece só para leitura e não é enviado
+  // (o backend refaz a conta).
+  computed?: (values: Record<string, string>) => string
+  // Valor usado quando o campo fica em branco; aparece como placeholder.
+  autoValue?: (values: Record<string, string>) => string
+  hint?: string
+  // Campo condicional: só aparece (e só é enviado) quando devolve true.
+  visible?: (values: Record<string, string>) => boolean
 }
 
 const today = () => new Date().toISOString().slice(0, 10)
@@ -606,8 +644,9 @@ const CREATE: Record<CreateKey, { title: string; endpoint: string; fields: Field
       {
         key: 'name',
         label: 'Nome do filamento',
-        required: true,
         placeholder: 'Volt PLA Matte Preto',
+        autoValue: defaultFilamentName,
+        hint: 'Em branco, vira marca + tipo + acabamento + cor.',
       },
       { key: 'brand', label: 'Marca', placeholder: 'Volt' },
       {
@@ -627,9 +666,17 @@ const CREATE: Record<CreateKey, { title: string; endpoint: string; fields: Field
       { key: 'color_name', label: 'Nome da cor', placeholder: 'Preto' },
       { key: 'color_hex', label: 'Cor (hexadecimal)', type: 'color', defaultValue: '#1C1C1C' },
       { key: 'spool_weight_g', label: 'Peso do rolo (g)', type: 'number', placeholder: '1000' },
+      { key: 'spool_price', label: 'Preço do rolo (R$)', type: 'number', placeholder: '89,90' },
+      {
+        key: 'cost_per_unit',
+        label: 'Custo por grama (R$)',
+        type: 'number',
+        computed: spoolCostPerGram,
+        placeholder: 'Calculado: preço ÷ peso',
+        hint: 'Calculado sozinho: preço do rolo ÷ peso do rolo.',
+      },
       { key: 'current_stock', label: 'Estoque atual (g)', type: 'number', placeholder: '1000' },
       { key: 'minimum_stock', label: 'Estoque mínimo (g)', type: 'number', placeholder: '200' },
-      { key: 'cost_per_unit', label: 'Custo por grama (R$)', type: 'number', placeholder: '0,12' },
     ],
   },
   aggregate: {
@@ -647,15 +694,60 @@ const CREATE: Record<CreateKey, { title: string; endpoint: string; fields: Field
     ],
   },
   'material-lot': {
-    title: 'Novo lote de compra',
+    title: 'Nova compra (lote)',
     endpoint: '/api/material-lots',
     fields: [
       { key: 'material_id', label: 'Material', type: 'select', required: true },
       { key: 'code', label: 'Código do lote', placeholder: 'PLA-PRT-01' },
       { key: 'supplier_id', label: 'Fornecedor', type: 'select' },
       { key: 'quantity', label: 'Quantidade comprada', type: 'number', required: true, placeholder: '1000' },
-      { key: 'total_cost', label: 'Valor pago (R$)', type: 'number', required: true, placeholder: '0,00' },
+      { key: 'total_cost', label: 'Valor da compra (R$)', type: 'number', required: true, placeholder: '0,00' },
       { key: 'purchased_at', label: 'Data da compra', type: 'date', defaultValue: today() },
+      {
+        key: 'status',
+        label: 'Situação da entrega',
+        type: 'select',
+        required: true,
+        defaultValue: 'ordered',
+        options: [
+          { value: 'ordered', label: 'Aguardando chegada (pedido)' },
+          { value: 'received', label: 'Já chegou (entra no estoque agora)' },
+        ],
+      },
+      {
+        key: 'expected_at',
+        label: 'Previsão de chegada',
+        type: 'date',
+        visible: (values) => values.status === 'ordered',
+        hint: 'Enquanto aguarda, o material não soma no estoque nem pode ser consumido.',
+      },
+      {
+        key: 'payment_mode',
+        label: 'Lançar no financeiro',
+        type: 'select',
+        required: true,
+        defaultValue: 'paid',
+        options: [
+          { value: 'paid', label: 'Pago agora (saída no caixa)' },
+          { value: 'pending', label: 'A pagar (com vencimento)' },
+          { value: 'none', label: 'Não lançar' },
+        ],
+      },
+      {
+        key: 'cash_account_id',
+        label: 'Pago pelo caixa',
+        type: 'select',
+        required: true,
+        visible: (values) => values.payment_mode === 'paid',
+      },
+      {
+        key: 'due_date',
+        label: 'Vencimento',
+        type: 'date',
+        required: true,
+        visible: (values) => values.payment_mode === 'pending',
+        hint: 'Fica em Financeiro › A pagar e só sai do caixa quando você marcar como pago.',
+      },
       { key: 'notes', label: 'Observações', placeholder: 'Compra promocional' },
     ],
   },
@@ -788,7 +880,7 @@ function CreateModal({
             <Icon name="close" size={15} />
           </button>
         </div>
-        {config.fields.map((field) => {
+        {config.fields.filter((field) => !field.visible || field.visible(values)).map((field) => {
           const options = optionsFor(field)
           const selectedMaterial =
             configKey === 'material-lot'
@@ -836,6 +928,15 @@ function CreateModal({
                     }
                   />
                 </span>
+              ) : field.computed ? (
+                <input
+                  type="text"
+                  readOnly
+                  tabIndex={-1}
+                  className="computed"
+                  placeholder={field.placeholder}
+                  value={field.computed(values)}
+                />
               ) : (
                 <input
                   type={
@@ -849,13 +950,14 @@ function CreateModal({
                   }
                   inputMode={field.type === 'number' ? 'decimal' : undefined}
                   required={field.required}
-                  placeholder={field.placeholder}
+                  placeholder={(field.autoValue && field.autoValue(values)) || field.placeholder}
                   value={values[field.key] ?? ''}
                   onChange={(event) =>
                     setValues((previous) => ({ ...previous, [field.key]: event.target.value }))
                   }
                 />
               )}
+              {field.hint && <p className="modal-hint">{field.hint}</p>}
               {field.key === 'partner_id' && options.length === 0 && (
                 <p className="modal-hint">
                   Nenhum cliente cadastrado. Crie um cliente no CRM ou use "+ Cliente" na tela Caixa.
@@ -977,6 +1079,295 @@ function SettleModal({
           </button>
           <button type="submit" className="primary" disabled={busy || !accountId}>
             {busy ? 'Baixando…' : 'Confirmar baixa'}
+          </button>
+        </div>
+      </form>
+    </div>
+  )
+}
+
+const LOT_STATUS: Record<MaterialLot['status'], { label: string; tone: string }> = {
+  ordered: { label: 'Aguardando chegada', tone: 'unpaid' },
+  received: { label: 'Recebido', tone: 'paid' },
+  cancelled: { label: 'Cancelado', tone: 'overdue' },
+}
+
+const dayInput = (value: number | null | undefined) => {
+  const date = value ? new Date(value) : new Date()
+  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000)
+  return local.toISOString().slice(0, 10)
+}
+
+const startOfToday = () => {
+  const now = new Date()
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+}
+
+function payableState(payable: Pick<Payable, 'status' | 'dueDate'>) {
+  if (payable.status === 'paid') return { label: 'Pago', tone: 'paid' }
+  if (payable.status === 'cancelled') return { label: 'Cancelado', tone: 'draft' }
+  if (payable.dueDate && payable.dueDate < startOfToday()) return { label: 'Vencido', tone: 'overdue' }
+  return { label: 'A pagar', tone: 'unpaid' }
+}
+
+function lotFinanceLabel(lot: MaterialLot) {
+  if (!lot.payableId || !lot.payableStatus) return 'Não lançado no financeiro'
+  if (lot.payableStatus === 'paid') return 'Pago'
+  if (lot.payableStatus === 'cancelled') return 'Cancelado no financeiro'
+  return `A pagar · vence ${dateLabel(lot.payableDueDate)}`
+}
+
+function ReceiveLotModal({
+  lot,
+  onClose,
+  onConfirm,
+}: {
+  lot: MaterialLot
+  onClose: () => void
+  onConfirm: (values: { quantity: number; totalCost: number; date: string }) => Promise<void>
+}) {
+  const [quantity, setQuantity] = useState(String(lot.quantity))
+  const [totalCost, setTotalCost] = useState(String(lot.totalCost).replace('.', ','))
+  const [date, setDate] = useState(today())
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const cost = toNumber(totalCost || '0')
+  const changed = Math.abs(cost - lot.totalCost) > 0.004
+
+  async function submit(event: FormEvent) {
+    event.preventDefault()
+    if (busy) return
+    setBusy(true)
+    setError('')
+    try {
+      await onConfirm({ quantity: toNumber(quantity || '0'), totalCost: cost, date })
+      onClose()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Não foi possível receber o pedido.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="overlay" role="presentation" onClick={onClose}>
+      <form className="modal" onClick={(event) => event.stopPropagation()} onSubmit={submit}>
+        <div className="modal-head">
+          <h2>Receber pedido</h2>
+          <button type="button" className="icon-btn" onClick={onClose} aria-label="Fechar">
+            <Icon name="close" size={15} />
+          </button>
+        </div>
+        <div className="settle-summary">
+          <span>
+            <small>Lote</small>
+            <strong>{lot.code}</strong>
+          </span>
+          <span>
+            <small>Material</small>
+            <strong>{lot.materialName ?? 'Material removido'}</strong>
+          </span>
+          <span>
+            <small>Pedido</small>
+            <strong>
+              {lot.quantity} {lot.unit} · {brl(lot.totalCost)}
+            </strong>
+          </span>
+        </div>
+        <label className="field">
+          <span>Quantidade que chegou ({lot.unit})</span>
+          <input
+            type="text"
+            inputMode="decimal"
+            required
+            value={quantity}
+            onChange={(event) => setQuantity(event.target.value)}
+          />
+        </label>
+        <label className="field">
+          <span>Valor final da compra (R$)</span>
+          <input
+            type="text"
+            inputMode="decimal"
+            required
+            value={totalCost}
+            onChange={(event) => setTotalCost(event.target.value)}
+          />
+        </label>
+        <label className="field">
+          <span>Data de chegada</span>
+          <input type="date" value={date} onChange={(event) => setDate(event.target.value)} required />
+        </label>
+        <p className="modal-hint">
+          A quantidade entra no estoque agora.
+          {changed && lot.payableId
+            ? ` O lançamento no financeiro passa de ${brl(lot.totalCost)} para ${brl(cost)}.`
+            : ''}
+        </p>
+        {error && (
+          <p className="modal-error" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="modal-foot">
+          <button type="button" className="ghost" onClick={onClose}>
+            Cancelar
+          </button>
+          <button type="submit" className="primary" disabled={busy}>
+            {busy ? 'Salvando…' : 'Confirmar chegada'}
+          </button>
+        </div>
+      </form>
+    </div>
+  )
+}
+
+function CancelLotModal({
+  lot,
+  onClose,
+  onConfirm,
+}: {
+  lot: MaterialLot
+  onClose: () => void
+  onConfirm: () => Promise<void>
+}) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const effect =
+    lot.payableStatus === 'paid'
+      ? `O valor pago (${brl(lot.totalCost)}) volta como estorno (entrada) no mesmo caixa.`
+      : lot.payableStatus === 'open'
+        ? 'A conta a pagar deste pedido é cancelada.'
+        : 'Nada é lançado no financeiro.'
+
+  async function submit(event: FormEvent) {
+    event.preventDefault()
+    if (busy) return
+    setBusy(true)
+    setError('')
+    try {
+      await onConfirm()
+      onClose()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Não foi possível cancelar o pedido.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="overlay" role="presentation" onClick={onClose}>
+      <form className="modal" onClick={(event) => event.stopPropagation()} onSubmit={submit}>
+        <div className="modal-head">
+          <h2>Cancelar pedido</h2>
+          <button type="button" className="icon-btn" onClick={onClose} aria-label="Fechar">
+            <Icon name="close" size={15} />
+          </button>
+        </div>
+        <p className="modal-hint">
+          O lote {lot.code} ({lot.materialName ?? 'material removido'}) fica como cancelado e nunca
+          entra no estoque. {effect}
+        </p>
+        {error && (
+          <p className="modal-error" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="modal-foot">
+          <button type="button" className="ghost" onClick={onClose}>
+            Voltar
+          </button>
+          <button type="submit" className="danger" disabled={busy}>
+            {busy ? 'Cancelando…' : 'Cancelar pedido'}
+          </button>
+        </div>
+      </form>
+    </div>
+  )
+}
+
+function PayPayableModal({
+  payable,
+  accounts,
+  onClose,
+  onConfirm,
+}: {
+  payable: Payable
+  accounts: CashAccount[]
+  onClose: () => void
+  onConfirm: (accountId: string, date: string) => Promise<void>
+}) {
+  const [accountId, setAccountId] = useState(accounts[0]?.id ?? '')
+  const [date, setDate] = useState(today())
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  async function submit(event: FormEvent) {
+    event.preventDefault()
+    if (busy || !accountId) return
+    setBusy(true)
+    setError('')
+    try {
+      await onConfirm(accountId, date)
+      onClose()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Não foi possível registrar o pagamento.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="overlay" role="presentation" onClick={onClose}>
+      <form className="modal" onClick={(event) => event.stopPropagation()} onSubmit={submit}>
+        <div className="modal-head">
+          <h2>Pagar conta</h2>
+          <button type="button" className="icon-btn" onClick={onClose} aria-label="Fechar">
+            <Icon name="close" size={15} />
+          </button>
+        </div>
+        <div className="settle-summary">
+          <span>
+            <small>Conta</small>
+            <strong>{payable.description}</strong>
+          </span>
+          <span>
+            <small>Fornecedor</small>
+            <strong>{payable.supplierName ?? '—'}</strong>
+          </span>
+          <span>
+            <small>Valor</small>
+            <strong>{brl(payable.amount)}</strong>
+          </span>
+        </div>
+        <label className="field">
+          <span>Pago pelo caixa</span>
+          <select value={accountId} onChange={(event) => setAccountId(event.target.value)} required>
+            {accounts.map((account) => (
+              <option key={account.id} value={account.id}>
+                {account.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="field">
+          <span>Data do pagamento</span>
+          <input type="date" value={date} onChange={(event) => setDate(event.target.value)} required />
+        </label>
+        <p className="modal-hint">
+          Cria uma saída de {brl(payable.amount)} no caixa selecionado e marca a conta como paga.
+        </p>
+        {error && (
+          <p className="modal-error" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="modal-foot">
+          <button type="button" className="ghost" onClick={onClose}>
+            Cancelar
+          </button>
+          <button type="submit" className="primary" disabled={busy || !accountId}>
+            {busy ? 'Pagando…' : 'Confirmar pagamento'}
           </button>
         </div>
       </form>
@@ -1641,8 +2032,8 @@ function ProductPanel({
           </div>
         ) : (
           <p className="calc-hint">
-            Nenhum agregado vinculado. Na calculadora, use “Adicionar do estoque…” em Insumos
-            agregados para que a baixa aconteça ao concluir o job.
+            Nenhum item do Estoque vinculado. Na calculadora, busque o item no Estoque em Insumos
+            agregados ou em Acabamento e embalagem para que a baixa aconteça ao concluir o job.
           </p>
         )}
       </div>
@@ -1870,6 +2261,11 @@ function App() {
   const [selectedMaterialId, setSelectedMaterialId] = useState<string | null>(null)
   const [selectedMovementId, setSelectedMovementId] = useState<string | null>(null)
   const [settlingInvoice, setSettlingInvoice] = useState<Invoice | null>(null)
+  const [payables, setPayables] = useState<Payable[]>([])
+  const [selectedPayableId, setSelectedPayableId] = useState<string | null>(null)
+  const [payingPayable, setPayingPayable] = useState<Payable | null>(null)
+  const [receivingLot, setReceivingLot] = useState<MaterialLot | null>(null)
+  const [cancellingLot, setCancellingLot] = useState<MaterialLot | null>(null)
   const [pendingDelete, setPendingDelete] = useState<DeleteTarget | null>(null)
   const [addingItem, setAddingItem] = useState(false)
   const [itemDraft, setItemDraft] = useState({ description: '', value: '' })
@@ -1907,6 +2303,8 @@ function App() {
   const [productionView, setProductionView] = useState<ProductionView>('queue')
   // Job escolhido pela ação "Registrar falha"; abre a aba Qualidade já preenchida.
   const [qualityJobId, setQualityJobId] = useState<string | null>(null)
+  // Atalho "Refugo / falha" do job (Preparação → Acabamento).
+  const [failureJob, setFailureJob] = useState<PrintJob | null>(null)
   const [selectedProductId, setSelectedProductId] = useState<string | null>(null)
   const [selectedQuoteId, setSelectedQuoteId] = useState<string | null>(null)
   const [selectedLotId, setSelectedLotId] = useState<string | null>(null)
@@ -1954,6 +2352,7 @@ function App() {
       productComponentData,
       jobComponentData,
       jobComponentConsumptionData,
+      payableData,
     ] = await Promise.all([
         request<{ companies: Partner[] }>('/api/companies'),
         request<{ contacts: Contact[] }>('/api/contacts'),
@@ -1989,6 +2388,7 @@ function App() {
         request<{ job_component_consumptions: JobComponentConsumption[] }>(
           '/api/job-component-consumptions',
         ),
+        request<{ payables: Payable[] }>('/api/payables'),
       ])
     setCompanies(companyData.companies)
     setContacts(contactData.contacts)
@@ -2018,6 +2418,74 @@ function App() {
     setProductComponents(productComponentData.product_components)
     setJobComponents(jobComponentData.job_components)
     setJobComponentConsumptions(jobComponentConsumptionData.job_component_consumptions)
+    setPayables(payableData.payables)
+  }
+
+  // ------------------------------------------- pedidos de compra e contas a pagar
+
+  async function receiveLot(
+    lot: MaterialLot,
+    values: { quantity: number; totalCost: number; date: string },
+  ) {
+    await request(`/api/material-lots/${lot.id}/receive`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        quantity: values.quantity,
+        total_cost: values.totalCost,
+        received_at: new Date(`${values.date}T12:00:00`).getTime(),
+      }),
+    })
+    setReceivingLot(null)
+    await loadAll()
+  }
+
+  async function cancelLot(lot: MaterialLot) {
+    await request(`/api/material-lots/${lot.id}/cancel`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    })
+    setCancellingLot(null)
+    await loadAll()
+  }
+
+  async function payPayable(payable: Payable, accountId: string, date: string) {
+    await request(`/api/payables/${payable.id}/pay`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        cash_account_id: accountId,
+        date: new Date(`${date}T12:00:00`).getTime(),
+      }),
+    })
+    setPayingPayable(null)
+    await loadAll()
+  }
+
+  async function reversePayable(payable: Payable) {
+    if (busy) return
+    setBusy(true)
+    try {
+      await request(`/api/payables/${payable.id}/reverse`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      })
+      await loadAll()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Não foi possível estornar o pagamento.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  function openPayment(payable: Payable) {
+    if (!cashAccounts.some((account) => account.active)) {
+      setError('Crie um caixa em Financeiro › Contas antes de pagar contas.')
+      return
+    }
+    setPayingPayable(payable)
   }
 
   async function exportCashAccountCsv(account: CashAccount) {
@@ -2128,6 +2596,12 @@ function App() {
     const selected = cashAccounts.find((account) => account.id === accountFilter)
     if (!selected || (showOnlyActive && !selected.active)) setAccountFilter('all')
   }, [showOnlyActive, accountFilter, cashAccounts])
+
+  useEffect(() => {
+    if (!showOnlyActive || !selectedAccountId) return
+    const selected = cashAccounts.find((account) => account.id === selectedAccountId)
+    if (!selected || !selected.active) setSelectedAccountId(null)
+  }, [showOnlyActive, selectedAccountId, cashAccounts])
 
   useEffect(() => {
     let live = true
@@ -2895,7 +3369,10 @@ function App() {
     const config = CREATE[modalKey]
     const payload: Record<string, unknown> = {}
     for (const field of config.fields) {
-      const raw = values[field.key]?.trim()
+      // Campos calculados (custo por grama) são refeitos pelo backend.
+      if (field.computed) continue
+      if (field.visible && !field.visible(values)) continue
+      const raw = values[field.key]?.trim() || field.autoValue?.(values).trim()
       if (!raw) continue
       payload[field.key] =
         field.type === 'number'
@@ -2912,6 +3389,17 @@ function App() {
     }
     if (modalKey === 'inventory') payload.category = 'filament'
     if (modalKey === 'aggregate') payload.category = 'aggregate'
+    if (modalKey === 'material-lot') {
+      // Compra → financeiro: paga na hora (saída no caixa) ou conta a pagar.
+      payload.payment = {
+        mode: payload.payment_mode ?? 'none',
+        cash_account_id: payload.cash_account_id,
+        due_date: payload.due_date,
+      }
+      delete payload.payment_mode
+      delete payload.cash_account_id
+      delete payload.due_date
+    }
     await request(config.endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -3369,6 +3857,16 @@ function App() {
     setQuoteActionsOpen(false)
   }, [activeQuote?.id])
   const activeLot = materialLots.find((lot) => lot.id === selectedLotId) ?? materialLots[0] ?? null
+  const orderedLots = materialLots.filter((lot) => lot.status === 'ordered')
+  const openPayables = payables.filter((payable) => payable.status === 'open')
+  const overduePayables = openPayables.filter(
+    (payable) => payable.dueDate != null && payable.dueDate < startOfToday(),
+  )
+  const activePayable =
+    payables.find((payable) => payable.id === selectedPayableId) ?? payables[0] ?? null
+  const activePayableLot = activePayable?.materialLotId
+    ? materialLots.find((lot) => lot.id === activePayable.materialLotId) ?? null
+    : null
   const activeProductionLot =
     productionLots.find((lot) => lot.id === selectedProductionLotId) ?? productionLots[0] ?? null
   const activeProductionLotConsumption = activeProductionLot
@@ -3389,11 +3887,11 @@ function App() {
   if (!ready)
     return (
       <div className="splash">
-        <div className="gate">
-          <span className="brand-mark">
-            <Icon name="cube" size={20} />
-          </span>
-          <h1>Filamenta</h1>
+        <div className="gate gate-loading">
+          <img className="gate-duck" src={patoboiaPato} alt="" />
+          <h1 className="gate-title">
+            <img src={patoboiaWordmark} alt="PatoBoia Studio · Impressão 3D" />
+          </h1>
           <p>Carregando seu workspace…</p>
         </div>
       </div>
@@ -3403,10 +3901,10 @@ function App() {
     return (
       <div className="splash">
         <div className="gate">
-          <span className="brand-mark">
-            <Icon name="cube" size={20} />
-          </span>
-          <h1>Filamenta</h1>
+          <img className="gate-duck" src={patoboiaPato} alt="" />
+          <h1 className="gate-title">
+            <img src={patoboiaWordmark} alt="PatoBoia Studio · Impressão 3D" />
+          </h1>
           <p>ERP para impressão 3D — finanças, CRM, produção e estoque em um só lugar.</p>
           {session?.mode === 'freebuff' ? (
             <a className="primary" href="/auth/freebuff/signin?returnTo=%2F">
@@ -3442,13 +3940,12 @@ function App() {
     <div className="shell">
       <header className="topbar">
         <div className="brand">
-          <span className="brand-mark">
-            <Icon name="cube" size={18} />
-          </span>
-          <span className="brand-name">
-            <strong>Filamenta</strong>
-            <small>ERP · Impressão 3D</small>
-          </span>
+          <img
+            className="brand-logo"
+            src={patoboiaWordmark}
+            alt="PatoBoia Studio · Impressão 3D"
+            title="PatoBoia Studio · ERP de Impressão 3D"
+          />
         </div>
         <nav className="nav" aria-label="Módulos">
           {MODULES.map((item) => (
@@ -3465,6 +3962,7 @@ function App() {
           ))}
         </nav>
         <div className="top-actions">
+          <ThemeToggle />
           <button className="icon-btn" title="Buscar" onClick={() => searchRef.current?.focus()}>
             <Icon name="search" size={15} />
           </button>
@@ -3580,12 +4078,21 @@ function App() {
               </button>
               <button
                 role="tab"
+                aria-selected={financeView === 'apagar'}
+                className={financeView === 'apagar' ? 'active' : undefined}
+                onClick={() => setFinanceView('apagar')}
+              >
+                A pagar
+                <em>{openPayables.length}</em>
+              </button>
+              <button
+                role="tab"
                 aria-selected={financeView === 'contas'}
                 className={financeView === 'contas' ? 'active' : undefined}
                 onClick={() => setFinanceView('contas')}
               >
                 Contas
-                <em>{cashAccounts.length}</em>
+                <em>{displayedAccounts.length}</em>
               </button>
             </div>
 
@@ -4348,6 +4855,197 @@ function App() {
             )}
 
             {/* ==================== CONTAS ==================== */}
+            {/* ==================== CONTAS A PAGAR ==================== */}
+            {financeView === 'apagar' && (
+              <>
+                <div className="stats">
+                  <Stat
+                    label="Em aberto"
+                    value={brl(openPayables.reduce((sum, payable) => sum + payable.amount, 0))}
+                    note={`${openPayables.length} conta(s) a pagar`}
+                    icon="coins"
+                    art
+                  />
+                  <Stat
+                    label="Vencidas"
+                    value={brl(overduePayables.reduce((sum, payable) => sum + payable.amount, 0))}
+                    note={`${overduePayables.length} conta(s)`}
+                    tone={overduePayables.length ? 'neg' : 'pos'}
+                    icon="arrow"
+                  />
+                  <Stat
+                    label="Próximos 7 dias"
+                    value={brl(
+                      openPayables
+                        .filter(
+                          (payable) =>
+                            payable.dueDate != null &&
+                            payable.dueDate >= startOfToday() &&
+                            payable.dueDate < startOfToday() + 7 * 86400000,
+                        )
+                        .reduce((sum, payable) => sum + payable.amount, 0),
+                    )}
+                    note="a vencer"
+                    icon="check"
+                  />
+                  <Stat
+                    label="Pedidos a caminho"
+                    value={String(orderedLots.length)}
+                    note="compras aguardando chegada"
+                    icon="cube"
+                  />
+                </div>
+                <div className="board">
+                  <section className="list-panel" aria-label="Contas a pagar">
+                    <div className="list-head">
+                      <h3>Contas a pagar</h3>
+                      <span>{payables.length}</span>
+                    </div>
+                    {payables.length ? (
+                      <ul className="rows">
+                        {payables.map((payable) => {
+                          const state = payableState(payable)
+                          return (
+                            <li key={payable.id}>
+                              <button
+                                className={`row ${activePayable?.id === payable.id ? 'selected' : ''}`}
+                                onClick={() => setSelectedPayableId(payable.id)}
+                              >
+                                <span className="ava">{initials(payable.supplierName ?? payable.description)}</span>
+                                <span className="row-main">
+                                  <strong>{payable.description}</strong>
+                                  <small>
+                                    {payable.supplierName ?? 'Sem fornecedor'} ·{' '}
+                                    {payable.status === 'paid'
+                                      ? `pago em ${dateLabel(payable.paidAt)}`
+                                      : `vence ${dateLabel(payable.dueDate)}`}
+                                  </small>
+                                </span>
+                                <span className={`pill ${state.tone}`}>{state.label}</span>
+                                <span className="amount">{brl(payable.amount)}</span>
+                              </button>
+                            </li>
+                          )
+                        })}
+                      </ul>
+                    ) : (
+                      <div className="list-empty">
+                        <p>Nenhuma conta a pagar. Compras do Estoque lançadas como "a pagar" aparecem aqui.</p>
+                      </div>
+                    )}
+                  </section>
+                  <section className="detail" aria-label="Detalhes da conta a pagar">
+                    {activePayable ? (
+                      <>
+                        <div className="detail-head">
+                          <div>
+                            <small className="kicker">Conta a pagar</small>
+                            <h3>{activePayable.description}</h3>
+                            <span className={`pill ${payableState(activePayable).tone}`}>
+                              {payableState(activePayable).label}
+                            </span>
+                          </div>
+                          <div className="parties">
+                            <div className="party">
+                              <small>Fornecedor</small>
+                              <div className="party-row">
+                                <span className="party-logo">
+                                  {initials(activePayable.supplierName ?? 'Sem fornecedor')}
+                                </span>
+                                <strong>{activePayable.supplierName ?? 'Sem fornecedor'}</strong>
+                              </div>
+                            </div>
+                            <div className="party">
+                              <small>Vencimento</small>
+                              <div className="party-row">
+                                <span className="party-avatar">{dateLabel(activePayable.dueDate)}</span>
+                                <strong>{brl(activePayable.amount)}</strong>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                        <div className="tiles">
+                          <div className="tile">
+                            <span>
+                              <small>Categoria</small>
+                              <strong>{activePayable.category ?? '—'}</strong>
+                            </span>
+                          </div>
+                          <div className="tile">
+                            <span>
+                              <small>Pago em</small>
+                              <strong>{activePayable.paidAt ? dateLabel(activePayable.paidAt) : '—'}</strong>
+                            </span>
+                          </div>
+                          <div className="tile">
+                            <span>
+                              <small>Caixa</small>
+                              <strong>
+                                {cashAccounts.find((account) => account.id === activePayable.cashAccountId)
+                                  ?.name ?? '—'}
+                              </strong>
+                            </span>
+                          </div>
+                          <div className="tile">
+                            <span>
+                              <small>Compra no estoque</small>
+                              <strong>
+                                {activePayableLot
+                                  ? `${activePayableLot.code} · ${LOT_STATUS[activePayableLot.status].label}`
+                                  : '—'}
+                              </strong>
+                            </span>
+                          </div>
+                        </div>
+                        {activePayable.notes && <p className="calc-hint">{activePayable.notes}</p>}
+                        <div className="detail-foot">
+                          <div className="foot-values">
+                            <span>
+                              <small>Valor</small>
+                              <strong>{brl(activePayable.amount)}</strong>
+                            </span>
+                          </div>
+                          <div className="foot-actions">
+                            {activePayableLot && (
+                              <button
+                                className="ghost"
+                                onClick={() => {
+                                  setSelectedLotId(activePayableLot.id)
+                                  setInventoryView('lots')
+                                  setModule('inventory')
+                                }}
+                              >
+                                Ver compra
+                              </button>
+                            )}
+                            {activePayable.status === 'open' && (
+                              <button className="pay-btn" onClick={() => openPayment(activePayable)}>
+                                Marcar como pago
+                              </button>
+                            )}
+                            {activePayable.status === 'paid' && (
+                              <button
+                                className="ghost"
+                                disabled={busy}
+                                onClick={() => void reversePayable(activePayable)}
+                              >
+                                Estornar pagamento
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </>
+                    ) : (
+                      <div className="empty-detail">
+                        <h3>Nada a pagar</h3>
+                        <p>Ao registrar uma compra no Estoque, escolha "A pagar" para ela aparecer aqui.</p>
+                      </div>
+                    )}
+                  </section>
+                </div>
+              </>
+            )}
+
             {financeView === 'contas' && (
               <>
                 <div className="accounts">
@@ -4597,6 +5295,17 @@ function App() {
                     </section>
                   </div>
                 )}
+
+                {cashAccounts.some((account) => !account.active) && (
+                  <label className="accounts-inactive-toggle">
+                    <input
+                      type="checkbox"
+                      checked={!showOnlyActive}
+                      onChange={(event) => setShowOnlyActive(!event.target.checked)}
+                    />
+                    Mostrar inativas ({cashAccounts.filter((account) => !account.active).length})
+                  </label>
+                )}
               </>
             )}
           </>
@@ -4656,7 +5365,7 @@ function App() {
                     }}
                   >
                     <header className="kanban-head">
-                      <strong style={{ color: stage.color }}>{stage.label}</strong>
+                      <strong style={{ color: `var(--stage-${stage.color}, ${stage.color})` }}>{stage.label}</strong>
                       <em>{total}</em>
                     </header>
                     <div className="kanban-cards">
@@ -5200,6 +5909,20 @@ function App() {
                                 </span>
                               )}
                             </div>
+                            {canQuickReportFailure(job) && (
+                              <button
+                                type="button"
+                                className="kanban-failure-btn"
+                                disabled={busy}
+                                draggable={false}
+                                onClick={(event) => {
+                                  event.stopPropagation()
+                                  setFailureJob(job)
+                                }}
+                              >
+                                Refugo / falha
+                              </button>
+                            )}
                           </article>
                         )
                       })}
@@ -5472,11 +6195,15 @@ function App() {
                           className="tiny-btn"
                           disabled={busy}
                           onClick={() => {
+                            if (canQuickReportFailure(activeJob)) {
+                              setFailureJob(activeJob)
+                              return
+                            }
                             setQualityJobId(activeJob.id)
                             setProductionView('quality')
                           }}
                         >
-                          Registrar falha
+                          {canQuickReportFailure(activeJob) ? 'Refugo / falha' : 'Registrar falha'}
                         </button>
                         <button
                           className="tiny-btn"
@@ -5769,6 +6496,19 @@ function App() {
                           <strong>{brl(activeMaterial.costPerUnit)}/g</strong>
                         </span>
                       </div>
+                      {activeMaterial.spoolPrice ? (
+                        <div className="tile">
+                          <span>
+                            <small>Preço do rolo</small>
+                            <strong>
+                              {brl(activeMaterial.spoolPrice)}
+                              {activeMaterial.spoolWeightG
+                                ? ` · ${activeMaterial.spoolWeightG} g`
+                                : ''}
+                            </strong>
+                          </span>
+                        </div>
+                      ) : null}
                       <div className="tile">
                         <span>
                           <small>Cor</small>
@@ -5824,10 +6564,20 @@ function App() {
             {inventoryView === 'lots' && (
               <>
                 <div className="stats">
-                  <Stat label="Lotes de compra" value={String(materialLots.length)} note="registrados" icon="cube" art />
+                  <Stat
+                    label="Lotes de compra"
+                    value={String(materialLots.length)}
+                    note={orderedLots.length ? `${orderedLots.length} aguardando chegada` : 'registrados'}
+                    icon="cube"
+                    art
+                  />
                   <Stat
                     label="Investido"
-                    value={brl(materialLots.reduce((sum, lot) => sum + lot.totalCost, 0))}
+                    value={brl(
+                      materialLots
+                        .filter((lot) => lot.status !== 'cancelled')
+                        .reduce((sum, lot) => sum + lot.totalCost, 0),
+                    )}
                     note="custo total das compras"
                     icon="coins"
                   />
@@ -5862,13 +6612,23 @@ function App() {
                               <span className="row-main">
                                 <strong>{lot.code}</strong>
                                 <small>
-                                  {lot.materialName ?? 'Material removido'} · {lot.remainingQuantity} de{' '}
-                                  {lot.quantity} {lot.unit}
+                                  {lot.materialName ?? 'Material removido'} ·{' '}
+                                  {lot.status === 'received'
+                                    ? `${lot.remainingQuantity} de ${lot.quantity} ${lot.unit}`
+                                    : lot.status === 'ordered'
+                                      ? `${lot.quantity} ${lot.unit} · chega ${dateLabel(lot.expectedAt)}`
+                                      : `${lot.quantity} ${lot.unit} · cancelado`}
                                 </small>
                               </span>
-                              <span className={`pill ${lot.remainingQuantity <= 0 ? 'overdue' : 'paid'}`}>
-                                {brl(lot.unitCost)}/{lot.unit}
-                              </span>
+                              {lot.status === 'received' ? (
+                                <span className={`pill ${lot.remainingQuantity <= 0 ? 'overdue' : 'paid'}`}>
+                                  {brl(lot.unitCost)}/{lot.unit}
+                                </span>
+                              ) : (
+                                <span className={`pill ${LOT_STATUS[lot.status].tone}`}>
+                                  {LOT_STATUS[lot.status].label}
+                                </span>
+                              )}
                               <span className="amount">{brl(lot.totalCost)}</span>
                             </button>
                           </li>
@@ -5888,10 +6648,15 @@ function App() {
                       <>
                         <div className="detail-head">
                           <div>
-                            <small className="kicker">Lote de compra</small>
+                            <small className="kicker">
+                              {activeLot.status === 'ordered' ? 'Pedido de compra' : 'Lote de compra'}
+                            </small>
                             <h3>{activeLot.code}</h3>
                             <span className="chip-light">
                               {activeLot.materialName ?? 'Material removido'}
+                            </span>{' '}
+                            <span className={`pill ${LOT_STATUS[activeLot.status].tone}`}>
+                              {LOT_STATUS[activeLot.status].label}
                             </span>
                           </div>
                           <div className="parties">
@@ -5943,6 +6708,16 @@ function App() {
                             </span>
                           </div>
                         </div>
+                        <p className="lot-status-note">
+                          {activeLot.status === 'ordered'
+                            ? `Aguardando chegada${activeLot.expectedAt ? ` (previsão ${dateLabel(activeLot.expectedAt)})` : ''}: ainda não soma no estoque. `
+                            : activeLot.status === 'cancelled'
+                              ? 'Pedido cancelado: não entrou no estoque. '
+                              : activeLot.receivedAt
+                                ? `Recebido em ${dateLabel(activeLot.receivedAt)}. `
+                                : ''}
+                          Financeiro: {lotFinanceLabel(activeLot)}.
+                        </p>
                         {activeLot.notes && <p className="calc-hint">{activeLot.notes}</p>}
                         <div className="detail-foot">
                           <div className="foot-values">
@@ -5963,9 +6738,32 @@ function App() {
                             </span>
                           </div>
                           <div className="foot-actions">
-                            <button className="pay-btn" onClick={() => openCreate('material-lot')}>
-                              Novo lote
-                            </button>
+                            {activeLot.status === 'ordered' ? (
+                              <>
+                                <button className="ghost" onClick={() => setCancellingLot(activeLot)}>
+                                  Cancelar pedido
+                                </button>
+                                <button className="pay-btn" onClick={() => setReceivingLot(activeLot)}>
+                                  Marcar recebido
+                                </button>
+                              </>
+                            ) : (
+                              <button className="pay-btn" onClick={() => openCreate('material-lot')}>
+                                Nova compra
+                              </button>
+                            )}
+                            {activeLot.payableId && (
+                              <button
+                                className="ghost"
+                                onClick={() => {
+                                  setSelectedPayableId(activeLot.payableId)
+                                  setFinanceView('apagar')
+                                  setModule('financeiro')
+                                }}
+                              >
+                                Ver no financeiro
+                              </button>
+                            )}
                             <button
                               className="round-btn"
                               title="Excluir lote"
@@ -6134,7 +6932,7 @@ function App() {
                             aria-label="Lote de compra"
                           >
                             <option value="">Lote de compra…</option>
-                            {materialLots.map((lot) => (
+                            {materialLots.filter((lot) => lot.status === 'received').map((lot) => (
                               <option key={lot.id} value={lot.id}>
                                 {lot.code} · {lot.remainingQuantity} {lot.unit}
                               </option>
@@ -6267,6 +7065,7 @@ function App() {
                     </div>
                     <div className="chart-controls">
                       <select
+                        className="filter-pill"
                         value={filamentFilter}
                         onChange={(event) => setFilamentFilter(event.target.value)}
                         aria-label="Filtrar por tipo de filamento"
@@ -6572,6 +7371,48 @@ function App() {
           hint={`Retroceder apaga o andamento registrado desta etapa. Escreva "${BACKWARD_STAGE_CONFIRMATION}" para confirmar.`}
           onClose={() => setStageMove(null)}
           onConfirm={() => moveJob(stageMove.job, stageMove.stage, BACKWARD_STAGE_CONFIRMATION)}
+        />
+      )}
+
+      {receivingLot && (
+        <ReceiveLotModal
+          lot={receivingLot}
+          onClose={() => setReceivingLot(null)}
+          onConfirm={(values) => receiveLot(receivingLot, values)}
+        />
+      )}
+
+      {cancellingLot && (
+        <CancelLotModal
+          lot={cancellingLot}
+          onClose={() => setCancellingLot(null)}
+          onConfirm={() => cancelLot(cancellingLot)}
+        />
+      )}
+
+      {failureJob && (
+        <QuickFailureModal
+          job={failureJob}
+          materials={materials}
+          stageLabel={stageLabel(failureJob.stage)}
+          onClose={() => setFailureJob(null)}
+          onSaved={async ({ requeued }) => {
+            setNotice(
+              requeued
+                ? `Refugo registrado em "${failureJob.name}". O job voltou para Pendentes.`
+                : `Registro salvo em "${failureJob.name}". Detalhes em Produção › Qualidade.`,
+            )
+            await loadAll()
+          }}
+        />
+      )}
+
+      {payingPayable && (
+        <PayPayableModal
+          payable={payingPayable}
+          accounts={cashAccounts.filter((account) => account.active)}
+          onClose={() => setPayingPayable(null)}
+          onConfirm={(accountId, date) => payPayable(payingPayable, accountId, date)}
         />
       )}
 

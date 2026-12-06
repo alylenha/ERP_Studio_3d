@@ -3,6 +3,16 @@ import { Hono, type Handler } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { registerAiRoutes, type AppContext, type Authenticate } from './ai'
 import { registerPricingRoutes } from './pricing'
+import {
+  amountStatements,
+  cancelStatements,
+  getPayable,
+  insertPayable,
+  mapPayable,
+  movementLockedByPayable,
+  payStatements,
+  registerPayableRoutes,
+} from './payables'
 import { appOrigin, currentUser, isLocalPreview } from './auth'
 import {
   BACKWARD_STAGE_CONFIRMATION,
@@ -592,6 +602,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
   }
   for (const path of [
     '/api/material-lots/*',
+    '/api/payables/*',
     '/api/production-lots/*',
     '/api/production-lot-materials/*',
     '/api/products/*',
@@ -704,7 +715,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
     }
     const statement = db
       .prepare(
-        `SELECT id, name, category, unit, current_stock, minimum_stock, maximum_stock, cost_per_unit, brand, filament_type, finish, color_name, color_hex, spool_weight_g, supplier, reorder_point, location, owner_sub, created_at, updated_at FROM materials WHERE ${conditions.join(' AND ')} ORDER BY created_at DESC, id DESC`,
+        `SELECT id, name, category, unit, current_stock, minimum_stock, maximum_stock, cost_per_unit, brand, filament_type, finish, color_name, color_hex, spool_weight_g, spool_price, supplier, reorder_point, location, owner_sub, created_at, updated_at FROM materials WHERE ${conditions.join(' AND ')} ORDER BY created_at DESC, id DESC`,
       )
       .bind(...params)
     const materials = (await statement.all<MaterialRow>()).results.map(mapMaterial)
@@ -1142,7 +1153,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
 
   app.post('/api/materials', async (c) => {
     const body: any = await c.req.json().catch(() => null)
-    if (!body || typeof body !== 'object' || Array.isArray(body) || typeof body.name !== 'string' || !body.name.trim())
+    if (!body || typeof body !== 'object' || Array.isArray(body))
       return c.json({ error: 'Informe o nome do material.' }, 400)
     const str = (value: unknown) =>
       typeof value === 'string' && value.trim() ? value.trim() : null
@@ -1161,12 +1172,45 @@ export function createApp(authenticate: Authenticate = currentUser) {
           ? 'filament'
           : 'aggregate'
     const isFilament = category === 'filament'
+    // Nome em branco: monta "marca tipo acabamento cor" (sem partes vazias nem "comum").
+    const finishLabels: Record<string, string> = {
+      matte: 'Matte',
+      silk: 'Silk',
+      texturizado: 'Texturizado',
+      marmore: 'Mármore',
+      madeira: 'Madeira',
+    }
+    const finishKey = str(body.finish)?.toLowerCase() ?? ''
+    const name =
+      str(body.name) ??
+      (isFilament
+        ? [
+            str(body.brand),
+            filamentType,
+            finishKey && finishKey !== 'comum' ? (finishLabels[finishKey] ?? str(body.finish)) : null,
+            str(body.color_name),
+          ]
+            .filter(Boolean)
+            .join(' ') || null
+        : null)
+    if (!name) return c.json({ error: 'Informe o nome do material.' }, 400)
+    const optional = (value: unknown) =>
+      value === undefined || value === '' || value === null ? null : number(value)
+    const spoolWeight = isFilament ? optional(body.spool_weight_g) : null
+    const spoolPrice = isFilament ? optional(body.spool_price) : null
+    if ((spoolPrice ?? 0) < 0 || (spoolWeight ?? 0) < 0)
+      return c.json({ error: 'Preço e peso do rolo não podem ser negativos.' }, 400)
+    // Custo por grama do filamento: preço do rolo ÷ peso do rolo em gramas.
+    const derivedCost =
+      spoolPrice && spoolWeight && spoolPrice > 0 && spoolWeight > 0
+        ? spoolPrice / spoolWeight
+        : null
     const now = Date.now()
     const owner = c.get('user').sub
     const id = crypto.randomUUID()
     const material: MaterialRow = {
       id,
-      name: body.name.trim(),
+      name,
       category,
       unit: isFilament ? 'g' : (str(body.unit) ?? 'un'),
       current_stock: number(body.current_stock),
@@ -1175,17 +1219,14 @@ export function createApp(authenticate: Authenticate = currentUser) {
         body.maximum_stock === undefined || body.maximum_stock === '' || body.maximum_stock === null
           ? null
           : number(body.maximum_stock),
-      cost_per_unit: number(body.cost_per_unit),
+      cost_per_unit: derivedCost ?? number(body.cost_per_unit),
       brand: isFilament ? str(body.brand) : null,
       filament_type: isFilament ? filamentType : null,
       finish: isFilament ? (str(body.finish)?.toLowerCase() ?? null) : null,
       color_name: isFilament ? str(body.color_name) : null,
       color_hex: isFilament ? colorHex : null,
-      spool_weight_g: isFilament
-        ? body.spool_weight_g === undefined || body.spool_weight_g === ''
-          ? null
-          : number(body.spool_weight_g)
-        : null,
+      spool_weight_g: spoolWeight,
+      spool_price: spoolPrice,
       supplier: str(body.supplier),
       reorder_point: number(body.reorder_point),
       location: str(body.location),
@@ -1195,8 +1236,8 @@ export function createApp(authenticate: Authenticate = currentUser) {
     }
     await c
       .get('db')
-      .prepare('INSERT INTO materials (id, owner_sub, name, category, unit, current_stock, minimum_stock, maximum_stock, cost_per_unit, brand, filament_type, finish, color_name, color_hex, spool_weight_g, supplier, reorder_point, location, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .bind(material.id, owner, material.name, material.category, material.unit, material.current_stock, material.minimum_stock, material.maximum_stock, material.cost_per_unit, material.brand, material.filament_type, material.finish, material.color_name, material.color_hex, material.spool_weight_g, material.supplier, material.reorder_point, material.location, now, now)
+      .prepare('INSERT INTO materials (id, owner_sub, name, category, unit, current_stock, minimum_stock, maximum_stock, cost_per_unit, brand, filament_type, finish, color_name, color_hex, spool_weight_g, spool_price, supplier, reorder_point, location, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(material.id, owner, material.name, material.category, material.unit, material.current_stock, material.minimum_stock, material.maximum_stock, material.cost_per_unit, material.brand, material.filament_type, material.finish, material.color_name, material.color_hex, material.spool_weight_g, material.spool_price, material.supplier, material.reorder_point, material.location, now, now)
       .run()
     return c.json({ material: mapMaterial(material) }, 201)
   })
@@ -1219,7 +1260,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
     }
     const existing = await db
       .prepare(
-        'SELECT name, category, unit, current_stock, minimum_stock, maximum_stock, cost_per_unit, brand, filament_type, finish, color_name, color_hex, spool_weight_g, supplier, reorder_point, location FROM materials WHERE id = ? AND owner_sub = ?',
+        'SELECT name, category, unit, current_stock, minimum_stock, maximum_stock, cost_per_unit, brand, filament_type, finish, color_name, color_hex, spool_weight_g, spool_price, supplier, reorder_point, location FROM materials WHERE id = ? AND owner_sub = ?',
       )
       .bind(id, owner)
       .first<Record<string, unknown>>()
@@ -1243,6 +1284,15 @@ export function createApp(authenticate: Authenticate = currentUser) {
         return c.json({ error: 'Informe a cor em hexadecimal, como #1C1C1C.' }, 400)
     }
     const filamentType = isFilament ? str(kept('filament_type', 'filament_type')) : null
+    const spoolWeight = isFilament ? number('spool_weight_g', 'spool_weight_g') : null
+    const spoolPrice = isFilament ? number('spool_price', 'spool_price') : null
+    if ((spoolPrice ?? 0) < 0 || (spoolWeight ?? 0) < 0)
+      return c.json({ error: 'Preço e peso do rolo não podem ser negativos.' }, 400)
+    // Com preço e peso do rolo, o custo por grama é sempre recalculado.
+    const derivedCost =
+      spoolPrice && spoolWeight && spoolPrice > 0 && spoolWeight > 0
+        ? spoolPrice / spoolWeight
+        : null
     let unit: string
     if (isFilament) unit = 'g'
     else if ('unit' in body) unit = str(body.unit) || String(existing.unit || 'un')
@@ -1251,7 +1301,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
 
     await db
       .prepare(
-        'UPDATE materials SET name = ?, category = ?, unit = ?, current_stock = ?, minimum_stock = ?, maximum_stock = ?, cost_per_unit = ?, brand = ?, filament_type = ?, finish = ?, color_name = ?, color_hex = ?, spool_weight_g = ?, supplier = ?, reorder_point = ?, location = ?, updated_at = ? WHERE id = ? AND owner_sub = ?',
+        'UPDATE materials SET name = ?, category = ?, unit = ?, current_stock = ?, minimum_stock = ?, maximum_stock = ?, cost_per_unit = ?, brand = ?, filament_type = ?, finish = ?, color_name = ?, color_hex = ?, spool_weight_g = ?, spool_price = ?, supplier = ?, reorder_point = ?, location = ?, updated_at = ? WHERE id = ? AND owner_sub = ?',
       )
       .bind(
         str(body.name) || String(existing.name),
@@ -1260,13 +1310,14 @@ export function createApp(authenticate: Authenticate = currentUser) {
         number('current_stock', 'current_stock', 0),
         number('minimum_stock', 'minimum_stock', 0),
         number('maximum_stock', 'maximum_stock'),
-        number('cost_per_unit', 'cost_per_unit', 0),
+        derivedCost ?? number('cost_per_unit', 'cost_per_unit', 0),
         isFilament ? str(kept('brand', 'brand')) : null,
         filamentType ? filamentType.toUpperCase() : null,
         isFilament ? (str(kept('finish', 'finish'))?.toLowerCase() ?? null) : null,
         isFilament ? str(kept('color_name', 'color_name')) : null,
         colorHex,
-        isFilament ? number('spool_weight_g', 'spool_weight_g') : null,
+        spoolWeight,
+        spoolPrice,
         str(kept('supplier', 'supplier')),
         number('reorder_point', 'reorder_point', 0),
         str(kept('location', 'location')),
@@ -1771,6 +1822,18 @@ export function createApp(authenticate: Authenticate = currentUser) {
         owner,
       )
       .run()
+    // Pagamento de conta a pagar: o valor da conta (e da compra) acompanha.
+    const db = c.get('db')
+    await db.batch([
+      db
+        .prepare('UPDATE payables SET amount = ? WHERE cash_movement_id = ? AND owner_sub = ?')
+        .bind(amount, c.req.param('id'), owner),
+      db
+        .prepare(
+          'UPDATE material_lots SET total_cost = ? WHERE owner_sub = ? AND id IN (SELECT material_lot_id FROM payables WHERE cash_movement_id = ? AND owner_sub = ?)',
+        )
+        .bind(amount, owner, c.req.param('id'), owner),
+    ])
     return c.json({ ok: true })
   })
 
@@ -1789,6 +1852,14 @@ export function createApp(authenticate: Authenticate = currentUser) {
     if (settlement)
       return c.json(
         { error: 'Este lançamento é uma baixa de fatura. Use o estorno da baixa.' },
+        409,
+      )
+    if (await movementLockedByPayable(c.get('db'), owner, c.req.param('id')))
+      return c.json(
+        {
+          error:
+            'Este lançamento é o pagamento (ou estorno) de uma conta a pagar. Use o estorno na aba A pagar.',
+        },
         409,
       )
     const removed = await c
@@ -2119,12 +2190,20 @@ export function createApp(authenticate: Authenticate = currentUser) {
   })
 
   // ---------- Lotes de compra ----------
+  // Pedido (ordered) fica fora do estoque até ser recebido; a compra pode gerar
+  // uma conta a pagar, paga na hora ou com vencimento (paridade com o Python).
   const materialLotSelect = `SELECT l.id, l.material_id, l.supplier_id, l.code, l.quantity, l.remaining_quantity, l.unit, l.total_cost, l.purchased_at, l.notes, l.owner_sub, l.created_at, l.updated_at,
-      m.name AS material_name, s.name AS supplier_name
+      l.status, l.expected_at, l.received_at, l.payable_id,
+      m.name AS material_name, s.name AS supplier_name,
+      p.status AS payable_status, p.due_date AS payable_due_date
     FROM material_lots l
     LEFT JOIN materials m ON m.id = l.material_id AND m.owner_sub = l.owner_sub
     LEFT JOIN suppliers s ON s.id = l.supplier_id AND s.owner_sub = l.owner_sub
+    LEFT JOIN payables p ON p.id = l.payable_id AND p.owner_sub = l.owner_sub
     WHERE l.owner_sub = ?`
+
+  const loadLot = async (db: D1Database, owner: string, id: string) =>
+    (await db.prepare(`${materialLotSelect} AND l.id = ?`).bind(owner, id).first()) as MaterialLotRow
 
   app.get('/api/material-lots', async (c) => {
     const material_lots = (
@@ -2164,6 +2243,34 @@ export function createApp(authenticate: Authenticate = currentUser) {
         .first()
       if (!supplier) return c.json({ error: 'Fornecedor não encontrado.' }, 400)
     }
+    const status = body.status || 'received'
+    if (status !== 'ordered' && status !== 'received')
+      return c.json({ error: 'Status da compra inválido.' }, 400)
+    const payment: any =
+      body.payment && typeof body.payment === 'object' && !Array.isArray(body.payment) ? body.payment : {}
+    const paymentMode = payment.mode || 'none'
+    if (!['none', 'paid', 'pending'].includes(paymentMode))
+      return c.json({ error: 'Forma de lançamento no financeiro inválida.' }, 400)
+    if (paymentMode !== 'none') {
+      if (!supplierId)
+        return c.json({ error: 'Selecione o fornecedor para lançar a compra no financeiro.' }, 400)
+      if (totalCost <= 0)
+        return c.json({ error: 'Informe o valor da compra para lançar no financeiro.' }, 400)
+    }
+    const accountId = typeof payment.cash_account_id === 'string' ? payment.cash_account_id : ''
+    if (paymentMode === 'paid') {
+      const account = accountId
+        ? await db
+            .prepare('SELECT 1 FROM cash_accounts WHERE id = ? AND owner_sub = ?')
+            .bind(accountId, owner)
+            .first()
+        : null
+      if (!account) return c.json({ error: 'Selecione o caixa de onde saiu o pagamento.' }, 400)
+    }
+    const dueDate = Number(payment.due_date)
+    const hasDue = payment.due_date != null && payment.due_date !== '' && Number.isFinite(dueDate)
+    if (paymentMode === 'pending' && !hasDue)
+      return c.json({ error: 'Informe o vencimento da conta a pagar.' }, 400)
     const code = (typeof body.code === 'string' && body.code.trim()
       ? body.code.trim()
       : material.name
@@ -2171,30 +2278,20 @@ export function createApp(authenticate: Authenticate = currentUser) {
     // O lote sempre usa a unidade do cadastro: filamento em gramas, agregado
     // em unidades (ou kg, m...). Estoque e compra falam a mesma língua.
     const unit = material.unit || (material.category === 'filament' ? 'g' : 'un')
-    const purchasedAt = Number(body.purchased_at)
+    const purchasedAtRaw = Number(body.purchased_at)
     const now = Date.now()
+    const purchasedAt = Number.isFinite(purchasedAtRaw) ? purchasedAtRaw : now
+    const received = status === 'received'
+    const expectedRaw = Number(body.expected_at)
+    const expectedAt =
+      !received && body.expected_at != null && Number.isFinite(expectedRaw) ? expectedRaw : null
     const id = crypto.randomUUID()
-    const row: MaterialLotRow = {
-      id,
-      material_id: material.id,
-      material_name: material.name,
-      supplier_id: supplierId,
-      supplier_name: null,
-      code,
-      quantity,
-      remaining_quantity: quantity,
-      unit,
-      total_cost: totalCost,
-      purchased_at: Number.isFinite(purchasedAt) ? purchasedAt : now,
-      notes: typeof body.notes === 'string' && body.notes.trim() ? body.notes.trim() : null,
-      owner_sub: owner,
-      created_at: now,
-      updated_at: now,
-    }
-    await db.batch([
+    const payableId = paymentMode !== 'none' ? crypto.randomUUID() : null
+    const notes = typeof body.notes === 'string' && body.notes.trim() ? body.notes.trim() : null
+    const statements: D1PreparedStatement[] = [
       db
         .prepare(
-          'INSERT INTO material_lots (id, owner_sub, material_id, supplier_id, code, quantity, remaining_quantity, unit, total_cost, purchased_at, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          'INSERT INTO material_lots (id, owner_sub, material_id, supplier_id, code, quantity, remaining_quantity, unit, total_cost, purchased_at, notes, status, expected_at, received_at, payable_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         )
         .bind(
           id,
@@ -2203,22 +2300,57 @@ export function createApp(authenticate: Authenticate = currentUser) {
           supplierId,
           code,
           quantity,
-          quantity,
+          // Pedido ainda não chegou: nada disponível para consumo.
+          received ? quantity : 0,
           unit,
           totalCost,
-          row.purchased_at,
-          row.notes,
+          purchasedAt,
+          notes,
+          status,
+          expectedAt,
+          received ? now : null,
+          payableId,
           now,
           now,
         ),
-      // Buying a lot increases the material stock.
-      db
-        .prepare(
-          'UPDATE materials SET current_stock = current_stock + ?, updated_at = ? WHERE id = ? AND owner_sub = ?',
+    ]
+    if (received)
+      statements.push(
+        db
+          .prepare(
+            'UPDATE materials SET current_stock = current_stock + ?, updated_at = ? WHERE id = ? AND owner_sub = ?',
+          )
+          .bind(quantity, now, material.id, owner),
+      )
+    if (payableId && supplierId) {
+      const kind = (material.category ?? 'filament') === 'filament' ? 'filamento' : 'material'
+      const label = code === material.name ? material.name : `${material.name} (${code})`
+      const description = `Compra de ${kind}: ${label}`.slice(0, 200)
+      const category = (material.category ?? 'filament') === 'filament' ? 'Filamento' : 'Materiais'
+      statements.push(
+        insertPayable(db, owner, {
+          id: payableId,
+          description,
+          amount: totalCost,
+          supplierId,
+          dueDate: hasDue ? dueDate : purchasedAt,
+          category,
+          materialLotId: id,
+        }),
+      )
+      if (paymentMode === 'paid')
+        statements.push(
+          ...payStatements(
+            db,
+            owner,
+            { id: payableId, amount: totalCost, description, category, supplierId },
+            accountId,
+            purchasedAt,
+          ),
         )
-        .bind(quantity, now, material.id, owner),
-    ])
-    return c.json({ material_lot: mapMaterialLot(row) }, 201)
+    }
+    await db.batch(statements)
+    return c.json({ material_lot: mapMaterialLot(await loadLot(db, owner, id)) }, 201)
   })
 
   app.patch('/api/material-lots/:id', async (c) => {
@@ -2229,22 +2361,29 @@ export function createApp(authenticate: Authenticate = currentUser) {
     const db = c.get('db')
     const id = c.req.param('id')
     const existing = await db
-      .prepare('SELECT id FROM material_lots WHERE id = ? AND owner_sub = ?')
+      .prepare('SELECT id, payable_id FROM material_lots WHERE id = ? AND owner_sub = ?')
       .bind(id, owner)
-      .first()
+      .first<{ id: string; payable_id: string | null }>()
     if (!existing) return c.json({ error: 'Lote não encontrado.' }, 404)
     const updates: string[] = []
     const values: any[] = []
+    if (body.expected_at !== undefined) {
+      const expected = Number(body.expected_at)
+      updates.push('expected_at = ?')
+      values.push(body.expected_at != null && Number.isFinite(expected) ? expected : null)
+    }
     if (body.code !== undefined) {
       updates.push('code = ?')
       values.push(String(body.code).trim().slice(0, 40) || 'Lote')
     }
+    let newCost: number | null = null
     if (body.total_cost !== undefined) {
       const totalCost = Number(body.total_cost)
       if (!Number.isFinite(totalCost) || totalCost < 0)
         return c.json({ error: 'O custo total não pode ser negativo.' }, 400)
       updates.push('total_cost = ?')
       values.push(totalCost)
+      newCost = totalCost
     }
     if (body.supplier_id !== undefined) {
       const supplierId = body.supplier_id ? String(body.supplier_id) : null
@@ -2271,15 +2410,110 @@ export function createApp(authenticate: Authenticate = currentUser) {
     if (!updates.length) return c.json({ error: 'Nenhuma alteração informada.' }, 400)
     updates.push('updated_at = ?')
     values.push(Date.now(), id, owner)
-    await db
-      .prepare(`UPDATE material_lots SET ${updates.join(', ')} WHERE id = ? AND owner_sub = ?`)
-      .bind(...values)
-      .run()
-    const row = (await db
-      .prepare(`${materialLotSelect} AND l.id = ?`)
-      .bind(owner, id)
-      .first()) as MaterialLotRow
-    return c.json({ material_lot: mapMaterialLot(row) })
+    const statements: D1PreparedStatement[] = [
+      db
+        .prepare(`UPDATE material_lots SET ${updates.join(', ')} WHERE id = ? AND owner_sub = ?`)
+        .bind(...values),
+    ]
+    if (newCost !== null && existing.payable_id) {
+      // O financeiro acompanha o valor da compra.
+      const payable = await getPayable(db, owner, existing.payable_id)
+      if (payable) statements.push(...amountStatements(db, owner, payable, newCost))
+    }
+    await db.batch(statements)
+    return c.json({ material_lot: mapMaterialLot(await loadLot(db, owner, id)) })
+  })
+
+  app.post('/api/material-lots/:id/receive', async (c) => {
+    const body: any = (await c.req.json().catch(() => null)) ?? {}
+    if (typeof body !== 'object' || Array.isArray(body))
+      return c.json({ error: 'Dados inválidos.' }, 400)
+    const owner = c.get('user').sub
+    const db = c.get('db')
+    const id = c.req.param('id')
+    const lot = await db
+      .prepare(
+        'SELECT id, material_id, quantity, total_cost, status, payable_id FROM material_lots WHERE id = ? AND owner_sub = ?',
+      )
+      .bind(id, owner)
+      .first<{
+        id: string
+        material_id: string | null
+        quantity: number
+        total_cost: number
+        status: string | null
+        payable_id: string | null
+      }>()
+    if (!lot) return c.json({ error: 'Lote não encontrado.' }, 404)
+    if (lot.status !== 'ordered')
+      return c.json({ error: 'Só um pedido aguardando chegada pode ser recebido.' }, 409)
+    const quantity = body.quantity == null ? lot.quantity : Number(body.quantity)
+    if (!Number.isFinite(quantity) || quantity <= 0)
+      return c.json({ error: 'Informe a quantidade que chegou.' }, 400)
+    const totalCost = body.total_cost == null ? lot.total_cost : Number(body.total_cost)
+    if (!Number.isFinite(totalCost) || totalCost < 0)
+      return c.json({ error: 'O custo total não pode ser negativo.' }, 400)
+    const now = Date.now()
+    const receivedRaw = Number(body.received_at)
+    const statements: D1PreparedStatement[] = [
+      db
+        .prepare(
+          "UPDATE material_lots SET status = 'received', quantity = ?, remaining_quantity = ?, total_cost = ?, received_at = ?, updated_at = ? WHERE id = ? AND owner_sub = ?",
+        )
+        .bind(
+          quantity,
+          quantity,
+          totalCost,
+          body.received_at != null && Number.isFinite(receivedRaw) ? receivedRaw : now,
+          now,
+          id,
+          owner,
+        ),
+    ]
+    if (lot.material_id)
+      statements.push(
+        db
+          .prepare(
+            'UPDATE materials SET current_stock = current_stock + ?, updated_at = ? WHERE id = ? AND owner_sub = ?',
+          )
+          .bind(quantity, now, lot.material_id, owner),
+      )
+    if (lot.payable_id && Math.abs(totalCost - lot.total_cost) > 1e-9) {
+      const payable = await getPayable(db, owner, lot.payable_id)
+      if (payable) statements.push(...amountStatements(db, owner, payable, totalCost))
+    }
+    await db.batch(statements)
+    return c.json({ material_lot: mapMaterialLot(await loadLot(db, owner, id)) })
+  })
+
+  app.post('/api/material-lots/:id/cancel', async (c) => {
+    const owner = c.get('user').sub
+    const db = c.get('db')
+    const id = c.req.param('id')
+    const lot = await db
+      .prepare('SELECT id, status, payable_id FROM material_lots WHERE id = ? AND owner_sub = ?')
+      .bind(id, owner)
+      .first<{ id: string; status: string | null; payable_id: string | null }>()
+    if (!lot) return c.json({ error: 'Lote não encontrado.' }, 404)
+    if (lot.status !== 'ordered')
+      return c.json({ error: 'Só um pedido aguardando chegada pode ser cancelado.' }, 409)
+    const statements: D1PreparedStatement[] = [
+      db
+        .prepare(
+          "UPDATE material_lots SET status = 'cancelled', remaining_quantity = 0, updated_at = ? WHERE id = ? AND owner_sub = ?",
+        )
+        .bind(Date.now(), id, owner),
+    ]
+    if (lot.payable_id) {
+      const payable = await getPayable(db, owner, lot.payable_id)
+      if (payable) statements.push(...cancelStatements(db, owner, payable))
+    }
+    await db.batch(statements)
+    const payable = lot.payable_id ? await getPayable(db, owner, lot.payable_id) : null
+    return c.json({
+      material_lot: mapMaterialLot(await loadLot(db, owner, id)),
+      payable: payable ? mapPayable(payable) : null,
+    })
   })
 
   app.delete('/api/material-lots/:id', async (c) => {
@@ -2292,10 +2526,24 @@ export function createApp(authenticate: Authenticate = currentUser) {
     if (confirmation !== 'apagar')
       return c.json({ error: 'Digite "apagar" para confirmar a exclusão.' }, 400)
     const lot = await db
-      .prepare('SELECT id, material_id, remaining_quantity FROM material_lots WHERE id = ? AND owner_sub = ?')
+      .prepare(
+        'SELECT id, material_id, remaining_quantity, status, payable_id FROM material_lots WHERE id = ? AND owner_sub = ?',
+      )
       .bind(id, owner)
-      .first<{ id: string; material_id: string | null; remaining_quantity: number }>()
+      .first<{
+        id: string
+        material_id: string | null
+        remaining_quantity: number
+        status: string | null
+        payable_id: string | null
+      }>()
     if (!lot) return c.json({ error: 'Lote não encontrado.' }, 404)
+    const payable = lot.payable_id ? await getPayable(db, owner, lot.payable_id) : null
+    if (payable && payable.status === 'paid' && lot.status === 'ordered')
+      return c.json(
+        { error: 'Este pedido já foi pago. Cancele o pedido (gera o estorno) antes de excluí-lo.' },
+        409,
+      )
     const consumed = await db
       .prepare(
         // production_logs: filamento baixado por job concluído (mesma regra do backend Python).
@@ -2321,6 +2569,17 @@ export function createApp(authenticate: Authenticate = currentUser) {
             'UPDATE materials SET current_stock = CASE WHEN current_stock - ? < 0 THEN 0 ELSE current_stock - ? END, updated_at = ? WHERE id = ? AND owner_sub = ?',
           )
           .bind(lot.remaining_quantity, lot.remaining_quantity, Date.now(), lot.material_id, owner),
+      )
+    }
+    if (payable) {
+      statements.push(
+        payable.status === 'open'
+          ? // Compromisso de uma compra que deixou de existir.
+            db.prepare('DELETE FROM payables WHERE id = ? AND owner_sub = ?').bind(payable.id, owner)
+          : // Pagamento real: fica no financeiro, só perde o vínculo com o lote.
+            db
+              .prepare('UPDATE payables SET material_lot_id = NULL WHERE id = ? AND owner_sub = ?')
+              .bind(payable.id, owner),
       )
     }
     await db.batch(statements)
@@ -2503,7 +2762,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
     if (!productionLot) return c.json({ error: 'Lote de produção não encontrado.' }, 404)
     const materialLot = await db
       .prepare(
-        'SELECT id, material_id, quantity, remaining_quantity, total_cost FROM material_lots WHERE id = ? AND owner_sub = ?',
+        'SELECT id, material_id, quantity, remaining_quantity, total_cost, status FROM material_lots WHERE id = ? AND owner_sub = ?',
       )
       .bind(body.material_lot_id, owner)
       .first<{
@@ -2512,8 +2771,14 @@ export function createApp(authenticate: Authenticate = currentUser) {
         quantity: number
         remaining_quantity: number
         total_cost: number
+        status: string | null
       }>()
     if (!materialLot) return c.json({ error: 'Selecione um lote de compra.' }, 400)
+    if ((materialLot.status ?? 'received') !== 'received')
+      return c.json(
+        { error: 'Este lote ainda não chegou (ou foi cancelado): não pode ser consumido.' },
+        409,
+      )
     const quantity = Number(body.quantity)
     if (!Number.isFinite(quantity) || quantity <= 0)
       return c.json({ error: 'Informe a quantidade consumida.' }, 400)
@@ -2652,7 +2917,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
     return {}
   }
 
-  // A ficha guarda só agregados ligados ao estoque; filamento já é baixado pelo job.
+  // A ficha guarda só itens agregados ligados ao estoque; filamento já é baixado pelo job.
   async function syncProductComponents(
     db: D1Database,
     owner: string,
@@ -2661,7 +2926,11 @@ export function createApp(authenticate: Authenticate = currentUser) {
     now: number,
   ) {
     const data = parseInputs(inputs)
-    const aggregates = Array.isArray(data.aggregates) ? data.aggregates : []
+    // Agregados e acabamento/embalagem ligados ao estoque; item livre só conta no custo.
+    const aggregates = [
+      ...(Array.isArray(data.aggregates) ? data.aggregates : []),
+      ...(Array.isArray(data.finishing) ? data.finishing : []),
+    ]
     const statements: D1PreparedStatement[] = [
       db
         .prepare('DELETE FROM product_components WHERE owner_sub = ? AND product_id = ?')
@@ -2700,7 +2969,10 @@ export function createApp(authenticate: Authenticate = currentUser) {
     productId: string,
     jobId: string,
     now: number,
+    pieces = 1,
   ) {
+    // Ficha é por peça; o job do orçamento faz N peças.
+    const factor = pieces > 0 ? pieces : 1
     const rows =
       (
         await db
@@ -2731,7 +3003,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
             row.material_id,
             row.name,
             row.unit || 'un',
-            row.quantity || 0,
+            (row.quantity || 0) * factor,
             row.cost_per_unit || 0,
             row.position || 0,
             now,
@@ -3159,24 +3431,26 @@ export function createApp(authenticate: Authenticate = currentUser) {
     return lines.join('\n')
   }
 
-  // Orçamento que entra em produção abre um card na primeira fase da linha.
-  // O card nasce em "Pendentes" com o total vendido e os itens do orçamento.
-  // Cada orçamento tem no máximo um card. Se o negócio voltar para uma fase
-  // anterior, o card sai da produção; ao voltar para "Produzindo", nasce outro.
+  // Orçamento que entra em produção abre um job por item na primeira fase.
+  // Cada item vira um card em "Pendentes" com o próprio produto, filamento,
+  // gramas (peso × peças), tempo (horas × peças, em minutos), ficha de
+  // agregados (× peças) e checklist. Se o negócio voltar para uma fase
+  // anterior, os cards saem da produção; ao voltar para "Produzindo", nascem de novo.
   async function openProductionCard(db: D1Database, owner: string, quote: QuoteRow, now: number) {
     const existing = await db
       .prepare('SELECT id FROM print_jobs WHERE owner_sub = ? AND quote_id = ? LIMIT 1')
       .bind(owner, quote.id)
       .first<{ id: string }>()
     if (existing) return
-    const items =
+    type Item = { description: string; quantity: number; total: number; product_id: string | null }
+    const rows =
       (
         await db
           .prepare(
-            'SELECT description, quantity, product_id FROM quote_items WHERE owner_sub = ? AND quote_id = ? ORDER BY created_at ASC',
+            'SELECT description, quantity, total, product_id FROM quote_items WHERE owner_sub = ? AND quote_id = ? ORDER BY created_at ASC',
           )
           .bind(owner, quote.id)
-          .all<{ description: string; quantity: number; product_id: string | null }>()
+          .all<Item>()
       ).results ?? []
     const partner = quote.partner_id
       ? await db
@@ -3185,70 +3459,77 @@ export function createApp(authenticate: Authenticate = currentUser) {
           .first<{ name: string }>()
       : null
     const customerName = partner?.name ?? null
-    const name = customerName ? `${quote.number} · ${customerName}` : quote.number
-    const description =
-      items
-        .map((item) => `${item.description} ×${Number(item.quantity)}`)
-        .join(' · ')
-        .slice(0, 400) || null
-    // O checklist do produto só é copiado quando o orçamento tem um produto só.
-    const productIds = [
-      ...new Set(
-        items
-          .map((item) => item.product_id)
-          .filter((value): value is string => Boolean(value)),
-      ),
-    ]
-    const productId = productIds.length === 1 ? productIds[0] : null
-    let costPrice = 0
-    for (const current of productIds) {
-      const product = await db
-        .prepare('SELECT cost_price FROM products WHERE id = ? AND owner_sub = ?')
-        .bind(current, owner)
-        .first<{ cost_price: number }>()
-      if (!product) continue
-      const pieces = items
-        .filter((item) => item.product_id === current)
-        .reduce((sum, item) => sum + Number(item.quantity || 0), 0)
-      costPrice += Number(product.cost_price || 0) * pieces
+    const baseName = customerName ? `${quote.number} · ${customerName}` : quote.number
+    // Orçamento sem itens (rascunho): um card vazio, como antes.
+    const items: (Item | null)[] = rows.length ? rows : [null]
+    for (const item of items) {
+      const quantity = Number(item?.quantity) || 0
+      const pieces = quantity > 0 ? quantity : 1
+      const description = item ? `${item.description} ×${pieces}`.slice(0, 400) : null
+      const name = (items.length === 1 || !item ? baseName : `${baseName} · ${item.description}`).slice(0, 200)
+      const sellPrice = item ? Number(item.total || 0) : Number(quote.total || 0)
+      const product = item?.product_id
+        ? await db
+            .prepare(
+              'SELECT id, material_id, weight_g, print_hours, cost_price FROM products WHERE id = ? AND owner_sub = ?',
+            )
+            .bind(item.product_id, owner)
+            .first<{
+              id: string
+              material_id: string | null
+              weight_g: number | null
+              print_hours: number | null
+              cost_price: number | null
+            }>()
+        : null
+      const productId = product?.id ?? null
+      const materialId = product?.material_id ?? null
+      const material = materialId ? await materialLabel(db, owner, materialId) : null
+      const grams = product ? Number(product.weight_g || 0) * pieces : 0
+      const minutes = product ? Number(product.print_hours || 0) * 60 * pieces : 0
+      const costPrice = product ? Number(product.cost_price || 0) * pieces : 0
+      const jobId = crypto.randomUUID()
+      await db
+        .prepare(
+          'INSERT INTO print_jobs (id, owner_sub, name, description, status, stage, priority, material, material_id, filament_used, print_time, volume_used, final_weight, sell_price, cost_price, customer_name, product_id, partner_id, quote_id, started_at, completed_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        )
+        .bind(
+          jobId,
+          owner,
+          name,
+          description,
+          'pending',
+          'pending',
+          'normal',
+          material,
+          materialId,
+          grams,
+          minutes,
+          0,
+          0,
+          sellPrice,
+          costPrice,
+          customerName,
+          productId,
+          quote.partner_id,
+          quote.id,
+          null,
+          null,
+          now,
+          now,
+        )
+        .run()
+      if (productId) {
+        await copyProductChecklist(db, owner, productId, jobId, now)
+        await copyProductComponents(db, owner, productId, jobId, now, pieces)
+      }
+      await db
+        .prepare(
+          'INSERT INTO job_stage_events (id, owner_sub, print_job_id, from_stage, to_stage, entered_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        )
+        .bind(crypto.randomUUID(), owner, jobId, null, 'pending', now, now)
+        .run()
     }
-    const jobId = crypto.randomUUID()
-    await db
-      .prepare(
-        'INSERT INTO print_jobs (id, owner_sub, name, description, status, stage, priority, material, filament_used, print_time, volume_used, final_weight, sell_price, cost_price, customer_name, product_id, partner_id, quote_id, started_at, completed_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      )
-      .bind(
-        jobId,
-        owner,
-        name,
-        description,
-        'pending',
-        'pending',
-        'normal',
-        null,
-        0,
-        0,
-        0,
-        0,
-        Number(quote.total || 0),
-        costPrice,
-        customerName,
-        productId,
-        quote.partner_id,
-        quote.id,
-        null,
-        null,
-        now,
-        now,
-      )
-      .run()
-    if (productId) await copyProductChecklist(db, owner, productId, jobId, now)
-    await db
-      .prepare(
-        'INSERT INTO job_stage_events (id, owner_sub, print_job_id, from_stage, to_stage, entered_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      )
-      .bind(crypto.randomUUID(), owner, jobId, null, 'pending', now, now)
-      .run()
   }
 
   const productChecklistSelect =
@@ -4642,6 +4923,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
 
   registerAiRoutes(app, authenticate)
   registerPricingRoutes(app, authenticate)
+  registerPayableRoutes(app)
 
   app.notFound((c) =>
     c.req.path === '/api' || c.req.path.startsWith('/api/')

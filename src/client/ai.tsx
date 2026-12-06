@@ -463,7 +463,7 @@ export function AssistantDock({ enabled }: { enabled: boolean }) {
               <Spark size={16} />
             </span>
             <div className="ai-head-text">
-              <strong>Assistente Filamenta</strong>
+              <strong>Assistente PatoBoia</strong>
               <small>{view === 'chat' ? subtitle : 'Conexão com a LLM'}</small>
             </div>
             <button
