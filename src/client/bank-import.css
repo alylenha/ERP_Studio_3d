@@ -1,0 +1,304 @@
+/* Financeiro › Importar extrato */
+.board.bank-import {
+  grid-template-columns: minmax(280px, 0.62fr) minmax(0, 1.6fr);
+}
+
+.bank-import-setup {
+  min-width: 0;
+  overflow: hidden;
+}
+.bank-history small {
+  line-height: 1.5;
+}
+.bank-import-setup .field select {
+  color: var(--ink);
+}
+
+.bank-hint {
+  font-size: 11.5px;
+  color: var(--muted);
+  margin: -4px 0 12px;
+  line-height: 1.45;
+}
+
+.bank-drop {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 22px 14px;
+  border: 1.5px dashed var(--line);
+  border-radius: 16px;
+  background: var(--fill);
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+.bank-drop:hover,
+.bank-drop.dragging {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+.bank-drop input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.bank-drop strong {
+  font-size: 13px;
+  color: var(--ink);
+  word-break: break-all;
+}
+.bank-drop small {
+  font-size: 11px;
+  color: var(--muted);
+}
+.bank-clear {
+  margin-top: 8px;
+  width: 100%;
+}
+
+.bank-summary {
+  margin-top: 14px;
+  padding: 12px;
+  border-radius: 14px;
+  background: var(--fill);
+}
+.bank-summary-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.bank-summary-grid span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.bank-summary-grid small,
+.bank-history small {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.bank-summary-grid strong {
+  font-size: 13px;
+  color: var(--ink);
+}
+.bank-checks {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+  font-size: 11.5px;
+}
+.bank-checks .ok {
+  color: var(--success-ink);
+}
+.bank-checks .fail {
+  color: var(--danger-ink);
+}
+
+.bank-import .pos {
+  color: var(--success-ink);
+}
+.bank-import .neg {
+  color: var(--danger-ink);
+}
+
+.bank-warn,
+.bank-error {
+  font-size: 12px;
+  border-radius: 12px;
+  padding: 9px 11px;
+  margin: 12px 0 0;
+  line-height: 1.4;
+}
+.bank-warn {
+  background: var(--warn-soft);
+  color: var(--warn-ink);
+}
+.bank-error {
+  background: var(--danger-soft);
+  color: var(--danger-ink);
+}
+small.bank-error {
+  margin: 0;
+  padding: 6px 10px;
+}
+
+.bank-history {
+  margin-top: 18px;
+}
+.bank-history h4 {
+  font-size: 12px;
+  color: var(--ink-2);
+  margin: 0 0 8px;
+  font-weight: 600;
+}
+.bank-history ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.bank-history li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 12px;
+  background: var(--fill);
+}
+.bank-history li > span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  overflow: hidden;
+}
+.bank-history li strong {
+  display: block;
+  max-width: 100%;
+  font-size: 12px;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bank-history em {
+  font-style: normal;
+}
+.bank-undo {
+  padding: 7px 11px;
+  font-size: 11.5px;
+  flex-shrink: 0;
+}
+.bank-undo.confirm {
+  border: 0;
+  border-radius: 11px;
+  background: var(--danger-soft);
+  color: var(--danger-ink);
+  font-weight: 600;
+}
+
+.bank-import-detail {
+  min-width: 0;
+}
+.bank-counts {
+  font-size: 12px;
+  color: var(--muted);
+  margin: 4px 0 0;
+}
+.bank-table-wrap {
+  margin-top: 14px;
+  overflow: auto;
+  max-height: 62vh;
+  flex: 1;
+}
+.bank-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+.bank-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--violet);
+  text-align: left;
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  padding: 8px 8px;
+  border-bottom: 1px solid var(--separator);
+}
+.bank-table td {
+  padding: 8px;
+  border-bottom: 1px solid var(--separator);
+  vertical-align: middle;
+  color: var(--ink-2);
+}
+.bank-table tr.on td {
+  background: var(--fill);
+}
+.bank-table tr.locked td {
+  opacity: 0.55;
+}
+.bank-table .num {
+  text-align: right;
+}
+.bank-table .nowrap {
+  white-space: nowrap;
+}
+.bank-desc {
+  display: block;
+  color: var(--ink);
+  font-weight: 500;
+  max-width: 300px;
+}
+.bank-table .pill {
+  margin-top: 4px;
+  display: inline-block;
+  font-size: 10.5px;
+}
+.bank-party {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.bank-party select,
+.bank-cat,
+.bank-create-form input {
+  border: 1px solid var(--line);
+  background: var(--fill-2);
+  color: var(--ink);
+  border-radius: 9px;
+  padding: 6px 8px;
+  font-size: 12px;
+  min-width: 0;
+}
+.bank-party select {
+  width: 170px;
+}
+.bank-party select.missing {
+  border-color: var(--danger-ink);
+}
+.bank-cat {
+  width: 120px;
+}
+.bank-add {
+  padding: 6px 9px;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.bank-create td {
+  background: var(--accent-soft);
+}
+.bank-create-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 4px;
+}
+.bank-create-form input {
+  flex: 1;
+  min-width: 180px;
+  padding: 8px 10px;
+}
+.bank-create-form .pay-btn {
+  padding: 8px 14px;
+}
+
+@media (max-width: 1100px) {
+  .board.bank-import {
+    grid-template-columns: 1fr;
+  }
+}

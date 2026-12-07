@@ -1,0 +1,172 @@
+/* Mercado Livre: aba em Configurações e faixa da Produção.
+   Só tokens de tema, para funcionar no claro e no escuro. */
+
+.ml-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.ml-first {
+  margin: 0 0 12px;
+}
+
+.ml-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.ml-notice {
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  border-radius: 12px;
+  font-size: 13px;
+}
+
+.ml-notice.ok {
+  background: var(--success-soft);
+  color: var(--success-ink);
+}
+
+.ml-notice.error {
+  background: var(--danger-soft);
+  color: var(--danger-ink);
+}
+
+.ml-connect {
+  margin-top: 14px;
+  padding: 14px;
+  border-radius: 14px;
+  background: var(--fill-2);
+  font-size: 13px;
+}
+
+.ml-connect p {
+  margin: 0 0 10px;
+}
+
+.ml-link {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+}
+
+.ml-topic {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ml-topic code,
+.ml-list code,
+.settings-hint code {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.ml-list {
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 0;
+}
+
+.ml-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+
+.ml-link-form {
+  display: grid;
+  grid-template-columns: 1fr 1.4fr 0.6fr;
+  gap: 10px;
+}
+
+@media (max-width: 720px) {
+  .ml-link-form {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Faixa na Produção */
+.ml-strip {
+  margin: 0 0 14px;
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--card);
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.ml-strip-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.ml-strip-head > button {
+  margin-left: auto;
+}
+
+.ml-strip-meta {
+  color: var(--muted);
+}
+
+.ml-chips {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ml-chip {
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ml-chip.critical {
+  background: var(--danger-soft);
+  color: var(--danger-ink);
+}
+
+.ml-chip.warning {
+  background: var(--warn-soft);
+  color: var(--warn-ink);
+}
+
+.ml-strip-error {
+  margin: 8px 0 0;
+  color: var(--danger-ink);
+}
+
+.ml-strip-msg {
+  margin: 8px 0 0;
+  color: var(--muted);
+}
+
+.ml-strip-list {
+  margin: 8px 0 0;
+  padding-left: 18px;
+}
+
+.ml-strip-list li {
+  padding: 2px 0;
+}
+
+.ml-strip-list em {
+  color: var(--muted);
+  font-style: normal;
+}
+
+.ml-order {
+  font-weight: 600;
+}

@@ -5,6 +5,9 @@ CREATE TABLE IF NOT EXISTS companies (
     owner_sub TEXT NOT NULL,
     name TEXT NOT NULL,
     description TEXT,
+    phone TEXT,
+    email TEXT,
+    address TEXT,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   );
@@ -100,6 +103,27 @@ CREATE TABLE IF NOT EXISTS cash_movements (
     updated_at INTEGER NOT NULL
   );
 
+-- Extratos bancários importados (XLSX/CSV). Os lançamentos vão para
+-- cash_movements com import_batch_id = id daqui.
+CREATE TABLE IF NOT EXISTS bank_imports (
+    id TEXT PRIMARY KEY,
+    owner_sub TEXT NOT NULL,
+    cash_account_id TEXT NOT NULL,
+    profile TEXT NOT NULL,
+    file_name TEXT,
+    file_hash TEXT,
+    period_start INTEGER,
+    period_end INTEGER,
+    line_count INTEGER NOT NULL DEFAULT 0,
+    imported_count INTEGER NOT NULL DEFAULT 0,
+    skipped_count INTEGER NOT NULL DEFAULT 0,
+    total_in REAL NOT NULL DEFAULT 0,
+    total_out REAL NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+  );
+
+CREATE INDEX IF NOT EXISTS bank_imports_account ON bank_imports(owner_sub, cash_account_id, created_at DESC);
+
 CREATE TABLE IF NOT EXISTS invoice_settlements (
     id TEXT PRIMARY KEY,
     owner_sub TEXT NOT NULL,
@@ -108,6 +132,25 @@ CREATE TABLE IF NOT EXISTS invoice_settlements (
     amount REAL NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL
   );
+
+-- Parcelamento da fatura: entrada + parcelas com vencimento próprio. Fatura sem
+-- linhas aqui é à vista (uma baixa só, do total).
+CREATE TABLE IF NOT EXISTS invoice_installments (
+    id TEXT PRIMARY KEY,
+    owner_sub TEXT NOT NULL,
+    invoice_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    amount REAL NOT NULL DEFAULT 0,
+    due_date INTEGER,
+    is_down_payment INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'open',
+    paid_date INTEGER,
+    cash_movement_id TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+
+CREATE INDEX IF NOT EXISTS invoice_installments_invoice ON invoice_installments(owner_sub, invoice_id, seq);
 
 CREATE TABLE IF NOT EXISTS recurring_invoices (
     id TEXT PRIMARY KEY,
@@ -176,8 +219,25 @@ CREATE TABLE IF NOT EXISTS materials (
     supplier TEXT,
     reorder_point INTEGER NOT NULL DEFAULT 0,
     location TEXT,
+    supply_group TEXT,
+    spec TEXT,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
+  );
+
+-- Uso de insumo (primer, tinta, lixa, cola...) lançado à mão: cada uso pode
+-- tirar de mais de um lote (FIFO); as linhas do mesmo uso dividem usage_group.
+CREATE TABLE IF NOT EXISTS material_usages (
+    id TEXT PRIMARY KEY,
+    owner_sub TEXT NOT NULL,
+    usage_group TEXT NOT NULL,
+    material_id TEXT NOT NULL,
+    material_lot_id TEXT,
+    quantity REAL NOT NULL DEFAULT 0,
+    unit_cost REAL NOT NULL DEFAULT 0,
+    notes TEXT,
+    used_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
   );
 
 CREATE TABLE IF NOT EXISTS production_logs (
@@ -228,7 +288,54 @@ CREATE TABLE IF NOT EXISTS ai_settings (
     base_url TEXT NOT NULL,
     model TEXT NOT NULL,
     api_key TEXT,
+    alerts_ai INTEGER NOT NULL DEFAULT 0,
     updated_at INTEGER NOT NULL
+  );
+
+-- WhatsApp (um registro por usuário). provider 'web' só monta o link do
+-- WhatsApp Web; 'meta' usa a Cloud API oficial. access_token fica cifrado.
+-- 'openwa' usa um gateway OpenWA local (NÃO oficial, risco de bloqueio do
+-- número); openwa_api_key também fica cifrada.
+CREATE TABLE IF NOT EXISTS whatsapp_settings (
+    owner_sub TEXT PRIMARY KEY,
+    provider TEXT NOT NULL DEFAULT 'web',
+    phone_number_id TEXT,
+    business_account_id TEXT,
+    api_version TEXT NOT NULL DEFAULT 'v23.0',
+    default_country_code TEXT NOT NULL DEFAULT '55',
+    access_token TEXT,
+    openwa_url TEXT,
+    openwa_session_id TEXT,
+    openwa_api_key TEXT,
+    updated_at INTEGER NOT NULL
+  );
+
+-- Modelos de mensagem. Variáveis entre chaves: {cliente}, {orcamento},
+-- {total}, {validade}. meta_template_name liga ao modelo aprovado na Meta.
+CREATE TABLE IF NOT EXISTS whatsapp_templates (
+    id TEXT PRIMARY KEY,
+    owner_sub TEXT NOT NULL,
+    name TEXT NOT NULL,
+    body TEXT NOT NULL,
+    meta_template_name TEXT,
+    language TEXT NOT NULL DEFAULT 'pt_BR',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+
+-- Histórico de envios pela API (o link do WhatsApp Web não passa pelo servidor).
+CREATE TABLE IF NOT EXISTS whatsapp_messages (
+    id TEXT PRIMARY KEY,
+    owner_sub TEXT NOT NULL,
+    to_phone TEXT NOT NULL,
+    body TEXT,
+    template_id TEXT,
+    quote_id TEXT,
+    company_id TEXT,
+    status TEXT NOT NULL,
+    provider_message_id TEXT,
+    error TEXT,
+    created_at INTEGER NOT NULL
   );
 
 -- Padrões de custo da calculadora de preço (um registro por usuário). data é
@@ -403,6 +510,21 @@ CREATE TABLE IF NOT EXISTS job_stage_events (
     created_at INTEGER NOT NULL
   );
 
+-- Trilha de auditoria do job: cada edição, cancelamento, reativação ou
+-- remoção grava quem, quando, o motivo e o antes/depois de cada campo
+-- (changes = JSON [{field, label, before, after}]). Fica mesmo se o job sumir.
+CREATE TABLE IF NOT EXISTS job_changes (
+    id TEXT PRIMARY KEY,
+    owner_sub TEXT NOT NULL,
+    print_job_id TEXT NOT NULL,
+    job_name TEXT,
+    action TEXT NOT NULL,
+    actor TEXT,
+    reason TEXT,
+    changes TEXT NOT NULL DEFAULT '[]',
+    created_at INTEGER NOT NULL
+  );
+
 CREATE TABLE IF NOT EXISTS product_checklist_items (
     id TEXT PRIMARY KEY,
     owner_sub TEXT NOT NULL,
@@ -545,6 +667,8 @@ CREATE INDEX IF NOT EXISTS quote_items_owner ON quote_items(owner_sub, quote_id)
 
 CREATE INDEX IF NOT EXISTS quote_notes_owner ON quote_notes(owner_sub, quote_id, created_at DESC);
 
+CREATE INDEX IF NOT EXISTS job_changes_owner_job ON job_changes(owner_sub, print_job_id, created_at);
+
 CREATE INDEX IF NOT EXISTS job_stage_events_owner_job ON job_stage_events(owner_sub, print_job_id, entered_at);
 
 CREATE INDEX IF NOT EXISTS product_checklist_items_owner ON product_checklist_items(owner_sub, product_id, position);
@@ -575,3 +699,98 @@ CREATE TABLE IF NOT EXISTS product_photos (
   );
 
 CREATE INDEX IF NOT EXISTS product_photos_owner_product ON product_photos(owner_sub, product_id, purpose, position);
+
+-- Estoque de produtos prontos (acabados): cada linha é uma entrada (+) ou
+-- saída (-) de peças de um produto do catálogo. O saldo é a soma. kind:
+-- production (veio da produção), purchase (compra para revenda), adjust
+-- (acerto de inventário, + ou -), sale (baixa ao faturar um orçamento) e
+-- return (devolução da baixa quando a fatura é excluída).
+CREATE TABLE IF NOT EXISTS product_stock_moves (
+    id TEXT PRIMARY KEY,
+    owner_sub TEXT NOT NULL,
+    product_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    quantity REAL NOT NULL,
+    unit_cost REAL NOT NULL DEFAULT 0,
+    quote_id TEXT,
+    quote_item_id TEXT,
+    invoice_id TEXT,
+    print_job_id TEXT,
+    notes TEXT,
+    moved_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+
+CREATE INDEX IF NOT EXISTS product_stock_moves_product ON product_stock_moves(owner_sub, product_id, moved_at);
+
+CREATE INDEX IF NOT EXISTS product_stock_moves_invoice ON product_stock_moves(owner_sub, invoice_id);
+
+-- Integração com o Mercado Livre (consulta periódica) e avisos pelo ntfy.
+-- Segredos (client_secret, tokens, tópico, token do ntfy) ficam cifrados (secret_box).
+CREATE TABLE IF NOT EXISTS ml_settings (
+    owner_sub TEXT PRIMARY KEY,
+    enabled INTEGER NOT NULL DEFAULT 0,
+    client_id TEXT,
+    client_secret TEXT,
+    redirect_uri TEXT,
+    access_token TEXT,
+    refresh_token TEXT,
+    token_expires_at INTEGER,
+    seller_id TEXT,
+    seller_nickname TEXT,
+    oauth_state TEXT,
+    code_verifier TEXT,
+    sync_interval_minutes INTEGER NOT NULL DEFAULT 240,
+    last_sync_at INTEGER,
+    last_sync_from INTEGER,
+    last_sync_error TEXT,
+    last_sync_count INTEGER,
+    ntfy_enabled INTEGER NOT NULL DEFAULT 0,
+    ntfy_server TEXT,
+    ntfy_topic TEXT,
+    ntfy_token TEXT,
+    digest_hour INTEGER NOT NULL DEFAULT 8,
+    last_digest_day TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+
+CREATE TABLE IF NOT EXISTS ml_listing_links (
+    id TEXT PRIMARY KEY,
+    owner_sub TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    variation_id TEXT NOT NULL DEFAULT '',
+    product_id TEXT NOT NULL,
+    pieces_per_unit REAL NOT NULL DEFAULT 1,
+    title TEXT,
+    source TEXT NOT NULL DEFAULT 'manual',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    UNIQUE (owner_sub, item_id, variation_id)
+  );
+
+CREATE TABLE IF NOT EXISTS ml_orders (
+    id TEXT PRIMARY KEY,
+    owner_sub TEXT NOT NULL,
+    order_id TEXT NOT NULL,
+    pack_id TEXT,
+    shipment_id TEXT,
+    status TEXT,
+    buyer_id TEXT,
+    buyer_nickname TEXT,
+    total_amount REAL NOT NULL DEFAULT 0,
+    date_created INTEGER,
+    summary TEXT,
+    tags TEXT,
+    handling_limit TEXT,
+    logistic_type TEXT,
+    shipment_status TEXT,
+    jobs_created INTEGER NOT NULL DEFAULT 0,
+    skipped_reason TEXT,
+    notified_new INTEGER NOT NULL DEFAULT 0,
+    notified_cancel INTEGER NOT NULL DEFAULT 0,
+    notified_deadline TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    UNIQUE (owner_sub, order_id)
+  );

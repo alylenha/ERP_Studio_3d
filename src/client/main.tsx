@@ -1,5 +1,18 @@
-﻿import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
+﻿import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode, type MouseEvent as ReactMouseEvent } from 'react'
 import { createRoot } from 'react-dom/client'
+import {
+  DepositModal,
+  emptyPlan,
+  InstallmentList,
+  installmentLabel,
+  InstallmentPlanFields,
+  InstallmentPlanModal,
+  planFromInstallments,
+  planPayload,
+  type DepositPayload,
+  type PlanDraft,
+  type PlanPayload,
+} from './installments'
 import type {
   Session,
   Partner,
@@ -9,10 +22,12 @@ import type {
   InvoiceItem,
   PrintJob,
   Material,
+  MaterialUsage,
   Supplier,
   CashAccount,
   CashMovement,
   InvoiceSettlement,
+  InvoiceInstallment,
   RecurringInvoice,
   RecurringInvoiceOccurrence,
   MaterialLot,
@@ -31,6 +46,8 @@ import type {
   ProductComponent,
   JobComponent,
   JobComponentConsumption,
+  FinishedStockItem,
+  FinishedStockMove,
 } from '../shared/types'
 import {
   BACKWARD_STAGE_CONFIRMATION,
@@ -53,18 +70,52 @@ import {
   type SaveProductPayload,
 } from './pricing'
 import { AssistantDock } from './ai'
+import { AlertsBell } from './ai-alerts'
 import { QuoteDocument, compositionFor } from './quote-document'
 import { FilamentChart } from './filament-chart'
 import { QualityPanel, QuickFailureModal, canQuickReportFailure } from './quality'
 import { ProductAvatar, ProductPhotos } from './product-photos'
 import { ThemeToggle } from './theme'
+import { SettingsView } from './settings'
+import { BankImportView } from './bank-import'
+import { WhatsAppComposer } from './whatsapp-settings'
+import { JobCancelModal, JobChangeLog, JobEditModal, isCancelledJob } from './job-changes'
+import { FinishedStockBoard, QuoteItemStockLine, stockForQuote } from './finished-stock'
+import { MercadoLivreStrip } from './mercadolivre'
 import patoboiaWordmark from './brand/patoboia-wordmark.png'
 import patoboiaPato from './brand/patoboia-pato.png'
 import './style.css'
 import './theme.css'
 
-type Module = 'dashboard' | 'financeiro' | 'crm' | 'production' | 'inventory'
-type InventoryView = 'filaments' | 'aggregates' | 'lots'
+type Module = 'dashboard' | 'financeiro' | 'crm' | 'production' | 'inventory' | 'settings'
+type InventoryView = 'filaments' | 'aggregates' | 'supplies' | 'finished' | 'lots'
+type SupplyGroup = 'finishing' | 'assembly' | 'packaging'
+type SupplyFilter = 'all' | SupplyGroup
+
+// Insumos de acabamento, montagem e embalagem: itens agregados com grupo.
+const SUPPLY_GROUPS: { value: SupplyGroup; label: string; examples: string }[] = [
+  { value: 'finishing', label: 'Acabamento', examples: 'primer, tinta spray, verniz, lixa, pincel' },
+  { value: 'assembly', label: 'Montagem', examples: 'cola, parafuso, fita dupla face' },
+  { value: 'packaging', label: 'Embalagem', examples: 'caixa, plástico bolha, etiqueta' },
+]
+const supplyGroupLabel = (group: string | null | undefined) =>
+  SUPPLY_GROUPS.find((item) => item.value === group)?.label ?? 'Insumo'
+const isSupply = (material: Material) =>
+  material.category === 'aggregate' && Boolean(material.supplyGroup)
+// Acabou (0), Repor (no mínimo ou abaixo), Acabando (até 50% acima do mínimo) ou OK.
+const supplyStatus = (material: Material) => {
+  if (material.currentStock <= 0) return { label: 'Acabou', pill: 'overdue', level: 0 }
+  if (material.currentStock <= material.minimumStock) return { label: 'Repor', pill: 'overdue', level: 1 }
+  if (material.minimumStock > 0 && material.currentStock <= material.minimumStock * 1.5)
+    return { label: 'Acabando', pill: 'unpaid', level: 2 }
+  return { label: 'OK', pill: 'paid', level: 3 }
+}
+const qty = (value: number) =>
+  new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 3 }).format(
+    Number.isFinite(value) ? value : 0,
+  )
+const supplyDetails = (material: Material) =>
+  [material.brand, material.colorName, material.spec].filter(Boolean).join(' · ')
 
 const FILAMENT_TYPES = ['PLA', 'PETG', 'ABS', 'TPU', 'ASA']
 const FILAMENT_FINISHES = [
@@ -84,7 +135,7 @@ const filamentStockRatio = (material: Material) => {
   return Math.max(0, Math.min(100, (material.currentStock / reference) * 100))
 }
 type ProductionView = 'queue' | 'calculator' | 'products' | 'quality'
-type FinanceView = 'fluxo' | 'cobrancas' | 'apagar' | 'contas'
+type FinanceView = 'fluxo' | 'extrato' | 'cobrancas' | 'apagar' | 'contas'
 type StatusFilter = 'all' | 'draft' | 'unpaid' | 'paid'
 type MovementFilter = 'all' | 'in' | 'out'
 type FinanceSubtypeFilter = 'all' | 'in' | 'out' | 'invoice' | 'movement'
@@ -122,6 +173,8 @@ type CreateKey =
   | 'production'
   | 'inventory'
   | 'aggregate'
+  | 'supply'
+  | 'supply-usage'
   | 'material-lot'
   | 'production-lot'
 
@@ -159,6 +212,11 @@ const HEADERS: Record<Module, { title: string; subtitle: string; action: string 
     subtitle: 'Filamentos e insumos com níveis de reposição.',
     action: 'Novo material',
   },
+  settings: {
+    title: 'Configurações',
+    subtitle: 'Sistema, aparência, usuário e integrações em um só lugar.',
+    action: '',
+  },
 }
 
 const ACTIONS: Record<Module, CreateKey | null> = {
@@ -167,6 +225,7 @@ const ACTIONS: Record<Module, CreateKey | null> = {
   crm: null,
   production: 'production',
   inventory: 'inventory',
+  settings: null,
 }
 
 const QUOTE_STATUS: Record<string, { label: string; tone: string }> = {
@@ -199,6 +258,7 @@ const ICONS: Record<string, string> = {
   arrow: 'M7 7h10v2H9.4l8.3 8.3-1.4 1.4L8 10.4V17H6V7h1Z',
   trash:
     'M9 3h6l1 2h4v2H4V5h4l1-2ZM6 9h12l-1 11a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1L6 9Zm3 2v8h2v-8H9Zm4 0v8h2v-8h-2Z',
+  gear: 'M19.14 12.94a7.07 7.07 0 0 0 0-1.88l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7 7 0 0 0-1.63-.94l-.36-2.54A.5.5 0 0 0 13.9 2h-3.8a.5.5 0 0 0-.5.42l-.36 2.54c-.59.24-1.13.56-1.63.94l-2.39-.96a.5.5 0 0 0-.6.22L2.7 8.48a.5.5 0 0 0 .12.64l2.03 1.58a7.07 7.07 0 0 0 0 1.88l-2.03 1.58a.5.5 0 0 0-.12.64l1.92 3.32c.13.22.39.3.6.22l2.39-.96c.5.38 1.04.7 1.63.94l.36 2.54c.04.24.25.42.5.42h3.8c.25 0 .46-.18.5-.42l.36-2.54c.59-.24 1.13-.56 1.63-.94l2.39.96c.22.08.47 0 .6-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.03-1.58ZM12 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Z',
 }
 
 function Icon({ name, size = 16 }: { name: string; size?: number }) {
@@ -271,6 +331,23 @@ function stageTimeline(job: PrintJob, events: JobStageEvent[]): StageSlice[] {
   })
 }
 
+// Atalho gratuito do WhatsApp Web. Número brasileiro com DDD (10 ou 11 dígitos)
+// ganha o DDI 55; número com "+" ou "00" na frente já traz o DDI e fica como está.
+// Sem DDD (menos de 10 dígitos) não há como montar o link.
+export function whatsappUrl(phone: string | null | undefined): string | null {
+  const raw = (phone ?? '').trim()
+  const hasCountryCode = raw.startsWith('+') || raw.startsWith('00')
+  let digits = raw.replace(/\D/g, '').replace(/^00/, '')
+  if (hasCountryCode) {
+    // Formato internacional (E.164): 8 a 15 dígitos com o DDI.
+    if (digits.length < 8 || digits.length > 15) return null
+    return `https://web.whatsapp.com/send?phone=${digits}`
+  }
+  if (digits.length === 10 || digits.length === 11) digits = `55${digits}`
+  if (digits.length < 12 || digits.length > 15) return null
+  return `https://web.whatsapp.com/send?phone=${digits}`
+}
+
 const initials = (value: string) =>
   value
     .trim()
@@ -314,18 +391,25 @@ const spoolCostPerGram = (values: Record<string, string>) => {
 }
 
 const isPaid = (invoice: Invoice) => ['paid', 'paga', 'pago'].includes(invoice.status.toLowerCase())
+// Cancelada: o saldo deixou de ser cobrado; o que já entrou continua no caixa.
+const isCancelled = (invoice: Invoice) => invoice.status.toLowerCase() === 'cancelled'
 const isDraft = (invoice: Invoice) =>
   ['draft', 'rascunho'].includes(invoice.status.toLowerCase())
 const isOverdue = (invoice: Invoice) =>
   !isPaid(invoice) &&
+  !isCancelled(invoice) &&
   !isDraft(invoice) &&
   Boolean(invoice.dueDate) &&
-  (invoice.dueDate as number) < Date.now()
+  // Vencimento hoje ainda não está em atraso (ex.: entrada para hoje).
+  (invoice.dueDate as number) < new Date().setHours(0, 0, 0, 0)
 
 function invoiceStatus(invoice: Invoice) {
   if (isPaid(invoice)) return { label: 'Paga', tone: 'paid' }
+  if (isCancelled(invoice)) return { label: 'Cancelada', tone: 'draft' }
   if (isDraft(invoice)) return { label: 'Rascunho', tone: 'draft' }
   if (isOverdue(invoice)) return { label: 'Em atraso', tone: 'overdue' }
+  // Recebeu parte (entrada ou parcelas), falta o resto.
+  if (invoice.status.toLowerCase() === 'partial') return { label: 'Parcial', tone: 'unpaid' }
   return { label: 'Não paga', tone: 'unpaid' }
 }
 
@@ -336,6 +420,8 @@ function jobStatus(status: string) {
   if (['printing', 'imprimindo', 'in_progress'].includes(value))
     return { label: 'Em impressão', tone: 'unpaid' }
   if (['failed', 'falhou', 'error'].includes(value)) return { label: 'Falhou', tone: 'overdue' }
+  if (['cancelled', 'canceled', 'cancelado'].includes(value))
+    return { label: 'Cancelado', tone: 'overdue' }
   return { label: 'Na fila', tone: 'draft' }
 }
 
@@ -496,7 +582,7 @@ function SectorCard({
 type Field = {
   key: string
   label: string
-  type?: 'text' | 'number' | 'date' | 'month' | 'select' | 'color'
+  type?: 'text' | 'number' | 'date' | 'month' | 'select' | 'color' | 'tel' | 'email'
   options?: { value: string; label: string }[]
   required?: boolean
   placeholder?: string
@@ -543,7 +629,13 @@ const CREATE: Record<CreateKey, { title: string; endpoint: string; fields: Field
           { value: 'paid', label: 'Paga' },
         ],
       },
-      { key: 'due_date', label: 'Vencimento', type: 'date' },
+      {
+        key: 'due_date',
+        label: 'Vencimento',
+        type: 'date',
+        // Parcelado: o vencimento de cada parcela vem do parcelamento abaixo.
+        visible: (values) => values.__plan_mode !== 'split',
+      },
     ],
   },
   recurring: {
@@ -603,8 +695,17 @@ const CREATE: Record<CreateKey, { title: string; endpoint: string; fields: Field
     title: 'Novo cliente',
     endpoint: '/api/companies',
     fields: [
-      { key: 'name', label: 'Nome da empresa', required: true, placeholder: 'BrightWave' },
-      { key: 'description', label: 'Descrição', placeholder: 'Cliente de prototipagem' },
+      { key: 'name', label: 'Nome do cliente', required: true, placeholder: 'BrightWave ou Ana Souza' },
+      {
+        key: 'phone',
+        label: 'Telefone / WhatsApp',
+        type: 'tel',
+        placeholder: '(11) 99999-0000',
+        hint: 'Com DDD. Usado no atalho do WhatsApp no orçamento.',
+      },
+      { key: 'email', label: 'E-mail', type: 'email', placeholder: 'contato@cliente.com' },
+      { key: 'address', label: 'Endereço', placeholder: 'Rua, número, bairro, cidade - UF' },
+      { key: 'description', label: 'Observações', placeholder: 'Cliente de prototipagem' },
     ],
   },
   supplier: {
@@ -691,6 +792,67 @@ const CREATE: Record<CreateKey, { title: string; endpoint: string; fields: Field
       { key: 'cost_per_unit', label: 'Custo por unidade (R$)', type: 'number', placeholder: '0,20' },
       { key: 'supplier', label: 'Fornecedor', placeholder: 'Nome do fornecedor' },
       { key: 'location', label: 'Localização', placeholder: 'Caixa A3' },
+    ],
+  },
+  supply: {
+    title: 'Novo insumo',
+    endpoint: '/api/materials',
+    fields: [
+      {
+        key: 'name',
+        label: 'Nome do insumo',
+        required: true,
+        placeholder: 'Tinta spray, primer, lixa d\'água, cola…',
+      },
+      {
+        key: 'supply_group',
+        label: 'Uso',
+        type: 'select',
+        required: true,
+        defaultValue: 'finishing',
+        options: SUPPLY_GROUPS.map((group) => ({
+          value: group.value,
+          label: `${group.label} (${group.examples})`,
+        })),
+      },
+      { key: 'color_name', label: 'Cor', placeholder: 'Preto fosco (opcional)' },
+      { key: 'brand', label: 'Marca', placeholder: 'Colorgin (opcional)' },
+      {
+        key: 'spec',
+        label: 'Especificação',
+        placeholder: '400 ml, grão 400, nº 6, 20 g…',
+        hint: 'Volume, grão, número ou modelo: o que diferencia dois itens de mesmo nome.',
+      },
+      {
+        key: 'unit',
+        label: 'Unidade',
+        required: true,
+        defaultValue: 'un',
+        placeholder: 'un, lata, folha, frasco, ml…',
+        hint: 'Use a mesma unidade na compra e no uso (ex.: lata, ou ml se for usar aos poucos).',
+      },
+      { key: 'current_stock', label: 'Estoque atual', type: 'number', placeholder: '0' },
+      {
+        key: 'minimum_stock',
+        label: 'Avisar quando chegar a',
+        type: 'number',
+        defaultValue: '1',
+        placeholder: '1',
+        hint: 'Estoque mínimo: no mínimo ou abaixo, o insumo aparece como “Repor” no Estoque e no Painel.',
+      },
+      { key: 'cost_per_unit', label: 'Custo por unidade (R$)', type: 'number', placeholder: '0,00' },
+      { key: 'supplier', label: 'Onde comprar', placeholder: 'Loja ou fornecedor' },
+      { key: 'location', label: 'Localização', placeholder: 'Armário de pintura' },
+    ],
+  },
+  'supply-usage': {
+    title: 'Registrar uso de insumo',
+    endpoint: '/api/materials',
+    fields: [
+      { key: 'material_id', label: 'Insumo', type: 'select', required: true },
+      { key: 'quantity', label: 'Quantidade usada', type: 'number', required: true, placeholder: '1' },
+      { key: 'used_at', label: 'Data', type: 'date', defaultValue: today() },
+      { key: 'notes', label: 'Para quê', placeholder: 'Pintura do lote 12 (opcional)' },
     ],
   },
   'material-lot': {
@@ -793,7 +955,7 @@ function CreateModal({
   partyOptions: { customer: { value: string; label: string }[]; supplier: { value: string; label: string }[] }
   accountOptions: { value: string; label: string }[]
   companyOptions: { value: string; label: string }[]
-  materialOptions: { value: string; label: string; unit?: string; category?: string }[]
+  materialOptions: { value: string; label: string; unit?: string; category?: string; supply?: boolean }[]
   filamentOptions: { value: string; label: string }[]
   productOptions: { value: string; label: string }[]
   products: Product[]
@@ -809,13 +971,19 @@ function CreateModal({
     ),
   )
   const [busy, setBusy] = useState(false)
+  // Nova fatura: à vista ou parcelado (entrada + parcelas).
+  const [plan, setPlan] = useState<PlanDraft>(emptyPlan)
   const [error, setError] = useState('')
 
   function optionsFor(field: Field) {
     if (field.key === 'partner_id') return companyOptions
     if (field.key === 'cash_account_id') return accountOptions
     if (field.key === 'material_id')
-      return configKey === 'production' ? filamentOptions : materialOptions
+      return configKey === 'production'
+        ? filamentOptions
+        : configKey === 'supply-usage'
+          ? materialOptions.filter((option) => option.supply)
+          : materialOptions
     if (field.key === 'supplier_id') return partyOptions.supplier
     if (field.key === 'product_id') return productOptions
     if (field.key === 'party_id')
@@ -862,7 +1030,11 @@ function CreateModal({
     setBusy(true)
     setError('')
     try {
-      await onCreate(values)
+      await onCreate(
+        configKey === 'invoices' && values.status !== 'paid'
+          ? { ...values, __plan: JSON.stringify(plan) }
+          : values,
+      )
       onClose()
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Não foi possível salvar.')
@@ -883,7 +1055,7 @@ function CreateModal({
         {config.fields.filter((field) => !field.visible || field.visible(values)).map((field) => {
           const options = optionsFor(field)
           const selectedMaterial =
-            configKey === 'material-lot'
+            configKey === 'material-lot' || configKey === 'supply-usage'
               ? materialOptions.find((option) => option.value === values.material_id)
               : null
           const label =
@@ -946,7 +1118,9 @@ function CreateModal({
                         ? 'date'
                         : field.type === 'month'
                           ? 'month'
-                          : 'text'
+                          : field.type === 'tel' || field.type === 'email'
+                            ? field.type
+                            : 'text'
                   }
                   inputMode={field.type === 'number' ? 'decimal' : undefined}
                   required={field.required}
@@ -973,6 +1147,16 @@ function CreateModal({
             </label>
           )
         })}
+        {configKey === 'invoices' && values.status !== 'paid' && (
+          <InstallmentPlanFields
+            total={toNumber(values.total ?? '')}
+            draft={plan}
+            onChange={(next) => {
+              setPlan(next)
+              setValues((previous) => ({ ...previous, __plan_mode: next.mode }))
+            }}
+          />
+        )}
         {error && (
           <p className="modal-error" role="alert">
             {error}
@@ -999,27 +1183,40 @@ function SettleModal({
   invoice,
   clientName,
   accounts,
+  installment,
+  installmentCount,
+  balance,
   onClose,
   onConfirm,
 }: {
   invoice: Invoice
   clientName: string
   accounts: CashAccount[]
+  // Fatura parcelada: a baixa recebe só esta parcela.
+  installment?: InvoiceInstallment | null
+  installmentCount?: number
+  // Quanto falta receber (da parcela ou da fatura). Pode receber menos: o resto fica em aberto.
+  balance: number
   onClose: () => void
-  onConfirm: (accountId: string, date: string) => Promise<void>
+  onConfirm: (accountId: string, date: string, amount: number) => Promise<void>
 }) {
   const [accountId, setAccountId] = useState(accounts[0]?.id ?? '')
   const [date, setDate] = useState(today())
+  const [amountText, setAmountText] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const amount = amountText.trim() ? toNumber(amountText) : balance
+  const partial = amount > 0 && amount < balance - 0.005
 
   async function submit(event: FormEvent) {
     event.preventDefault()
     if (busy || !accountId) return
+    if (!(amount > 0)) return setError('Informe um valor recebido maior que zero.')
+    if (amount > balance + 0.005) return setError(`O valor passa do que falta receber: ${brl(balance)}.`)
     setBusy(true)
     setError('')
     try {
-      await onConfirm(accountId, date)
+      await onConfirm(accountId, date, amount)
       onClose()
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Não foi possível baixar a fatura.')
@@ -1046,11 +1243,26 @@ function SettleModal({
             <small>Cliente</small>
             <strong>{clientName}</strong>
           </span>
+          {installment && (
+            <span>
+              <small>Parcela</small>
+              <strong>{installmentLabel(installment, installmentCount ?? 1)}</strong>
+            </span>
+          )}
           <span>
-            <small>Valor a receber</small>
-            <strong>{brl(invoice.total)}</strong>
+            <small>Falta receber</small>
+            <strong>{brl(balance)}</strong>
           </span>
         </div>
+        <label className="field">
+          <span>Valor recebido (R$)</span>
+          <input
+            inputMode="decimal"
+            placeholder={balance.toFixed(2).replace('.', ',')}
+            value={amountText}
+            onChange={(event) => setAmountText(event.target.value)}
+          />
+        </label>
         <label className="field">
           <span>Caixa de destino</span>
           <select value={accountId} onChange={(event) => setAccountId(event.target.value)} required>
@@ -1066,7 +1278,11 @@ function SettleModal({
           <input type="date" value={date} onChange={(event) => setDate(event.target.value)} required />
         </label>
         <p className="modal-hint">
-          A baixa cria uma entrada de {brl(invoice.total)} no caixa selecionado e marca a fatura como paga.
+          {partial
+            ? `Recebimento parcial: entra ${brl(amount)} no caixa e ${brl(balance - amount)} continua em aberto ${installment ? 'nesta parcela' : 'na fatura'}.`
+            : installment
+              ? `A baixa cria uma entrada de ${brl(amount)} no caixa selecionado. A fatura fica paga quando todas as parcelas forem recebidas.`
+              : `A baixa cria uma entrada de ${brl(amount)} no caixa selecionado e quita a fatura.`}
         </p>
         {error && (
           <p className="modal-error" role="alert">
@@ -1375,13 +1591,48 @@ function PayPayableModal({
   )
 }
 
+// Aviso de insumos no mínimo ou abaixo (Painel e aba Insumos do Estoque).
+function SupplyAlert({ supplies, onOpen }: { supplies: Material[]; onOpen?: () => void }) {
+  const names = supplies
+    .slice(0, 4)
+    .map(
+      (material) =>
+        `${material.name}${material.colorName ? ` ${material.colorName}` : ''} (${qty(material.currentStock)} ${material.unit})`,
+    )
+    .join(', ')
+  const rest = supplies.length - 4
+  return (
+    <div className="supply-alert" role="alert">
+      <Icon name="warn" size={16} />
+      <p>
+        <strong>
+          {supplies.length === 1
+            ? '1 insumo precisa de reposição'
+            : `${supplies.length} insumos precisam de reposição`}
+        </strong>
+        <span>
+          {names}
+          {rest > 0 ? ` e mais ${rest}` : ''}
+        </span>
+      </p>
+      {onOpen && (
+        <button type="button" className="tiny-btn" onClick={onOpen}>
+          Ver insumos
+        </button>
+      )}
+    </div>
+  )
+}
+
 type DeleteTarget =
   | { kind: 'invoice'; invoice: Invoice }
   | { kind: 'movement'; movement: CashMovement }
+  | { kind: 'movements'; movements: CashMovement[] }
   | { kind: 'recurring'; recurring: RecurringInvoice }
   | { kind: 'quote'; quote: Quote }
   | { kind: 'product'; product: Product }
   | { kind: 'material'; material: Material }
+  | { kind: 'material-usage'; usage: MaterialUsage }
   | { kind: 'material-lot'; lot: MaterialLot }
   | { kind: 'production-lot'; lot: ProductionLot }
 
@@ -1481,6 +1732,8 @@ type QuoteDraftItem = {
   description: string
   quantity: string
   unitPrice: string
+  // Peças do estoque de prontos (texto do campo; vazio = nenhuma).
+  fromStock: string
 }
 
 function QuoteItemsEditor({
@@ -1488,11 +1741,14 @@ function QuoteItemsEditor({
   setItems,
   products,
   title = 'Itens do orçamento',
+  stock = {},
 }: {
   items: QuoteDraftItem[]
   setItems: React.Dispatch<React.SetStateAction<QuoteDraftItem[]>>
   products: Product[]
   title?: string
+  // Peças prontas que este orçamento pode usar, por produto.
+  stock?: Record<string, number>
 }) {
   const total = items.reduce(
     (sum, item) => sum + toNumber(item.quantity || '0') * toNumber(item.unitPrice || '0'),
@@ -1505,8 +1761,13 @@ function QuoteItemsEditor({
 
   function pickProduct(id: string, productId: string) {
     const product = products.find((item) => item.id === productId)
+    const row = items.find((item) => item.id === id)
+    // Com peça pronta disponível, já sugere tirar do estoque (dá para mudar).
+    const free = productId ? stock[productId] ?? 0 : 0
+    const wanted = toNumber(row?.quantity || '1') || 1
     updateItem(id, {
       productId,
+      fromStock: free > 0 ? String(Math.min(free, wanted)) : '',
       ...(product
         ? { description: product.name, unitPrice: String(product.sellPrice) }
         : {}),
@@ -1517,7 +1778,8 @@ function QuoteItemsEditor({
     <div className="quote-items">
       <span className="calc-lines-head">{title}</span>
       {items.map((item) => (
-        <div className="quote-item-row" key={item.id}>
+        <Fragment key={item.id}>
+        <div className="quote-item-row">
           <select
             value={item.productId}
             onChange={(event) => pickProduct(item.id, event.target.value)}
@@ -1560,6 +1822,16 @@ function QuoteItemsEditor({
             ×
           </button>
         </div>
+        {item.productId &&
+          ((stock[item.productId] ?? 0) > 0 || toNumber(item.fromStock || '0') > 0) && (
+            <QuoteItemStockLine
+              available={stock[item.productId] ?? 0}
+              quantity={toNumber(item.quantity || '1') || 1}
+              value={item.fromStock}
+              onChange={(value) => updateItem(item.id, { fromStock: value })}
+            />
+          )}
+        </Fragment>
       ))}
       <div className="quote-items-foot">
         <button
@@ -1568,7 +1840,7 @@ function QuoteItemsEditor({
           onClick={() =>
             setItems((previous) => [
               ...previous,
-              { id: `qi-${Date.now()}`, productId: '', description: '', quantity: '1', unitPrice: '' },
+              { id: `qi-${Date.now()}`, productId: '', description: '', quantity: '1', unitPrice: '', fromStock: '' },
             ])
           }
         >
@@ -1586,6 +1858,7 @@ function QuoteModal({
   companyOptions,
   initialPartnerId,
   products,
+  finishedStock,
   onClose,
   onSave,
 }: {
@@ -1594,13 +1867,20 @@ function QuoteModal({
   companyOptions: { value: string; label: string }[]
   initialPartnerId?: string | null
   products: Product[]
+  finishedStock: FinishedStockItem[]
   onClose: () => void
   onSave: (payload: {
     number: string
     partner_id: string
     valid_until: number | null
     notes: string
-    items: { product_id: string; description: string; quantity: number; unit_price: number }[]
+    items: {
+      product_id: string
+      description: string
+      quantity: number
+      unit_price: number
+      from_stock: number
+    }[]
   }) => Promise<void>
 }) {
   const [number, setNumber] = useState(quote?.number ?? '')
@@ -1617,8 +1897,18 @@ function QuoteModal({
           description: item.description,
           quantity: String(item.quantity),
           unitPrice: String(item.unitPrice),
+          fromStock: item.fromStock > 0 ? String(item.fromStock) : '',
         }))
-      : [{ id: `qi-${Date.now()}`, productId: '', description: '', quantity: '1', unitPrice: '' }],
+      : [{ id: `qi-${Date.now()}`, productId: '', description: '', quantity: '1', unitPrice: '', fromStock: '' }],
+  )
+  // Orçamento já faturado ou perdido não reserva mais: só conta o disponível.
+  const quoteStock = useMemo(
+    () =>
+      stockForQuote(
+        finishedStock,
+        quote && !quote.convertedInvoiceId && quote.crmStage !== 'lost' ? initialItems : [],
+      ),
+    [finishedStock, initialItems, quote],
   )
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -1628,12 +1918,18 @@ function QuoteModal({
     if (busy) return
     const rows = items
       .filter((item) => item.description.trim())
-      .map((item) => ({
-        product_id: item.productId,
-        description: item.description.trim(),
-        quantity: toNumber(item.quantity || '1') || 1,
-        unit_price: toNumber(item.unitPrice || '0'),
-      }))
+      .map((item) => {
+        const quantity = toNumber(item.quantity || '1') || 1
+        return {
+          product_id: item.productId,
+          description: item.description.trim(),
+          quantity,
+          unit_price: toNumber(item.unitPrice || '0'),
+          from_stock: item.productId
+            ? Math.max(0, Math.min(toNumber(item.fromStock || '0'), quantity))
+            : 0,
+        }
+      })
     setBusy(true)
     setError('')
     try {
@@ -1691,7 +1987,7 @@ function QuoteModal({
           </label>
         </div>
 
-        <QuoteItemsEditor items={items} setItems={setItems} products={products} />
+        <QuoteItemsEditor items={items} setItems={setItems} products={products} stock={quoteStock} />
 
         {error && (
           <p className="modal-error" role="alert">
@@ -2236,6 +2532,9 @@ function App() {
   const [invoiceItems, setInvoiceItems] = useState<InvoiceItem[]>([])
   const [printJobs, setPrintJobs] = useState<PrintJob[]>([])
   const [materials, setMaterials] = useState<Material[]>([])
+  const [materialUsages, setMaterialUsages] = useState<MaterialUsage[]>([])
+  const [editingSupply, setEditingSupply] = useState<Material | null>(null)
+  const [supplyFilter, setSupplyFilter] = useState<SupplyFilter>('all')
   const [suppliers, setSuppliers] = useState<Supplier[]>([])
   const [cashAccounts, setCashAccounts] = useState<CashAccount[]>([])
   const [cashMovements, setCashMovements] = useState<CashMovement[]>([])
@@ -2245,6 +2544,9 @@ function App() {
   const [recurringMonth, setRecurringMonth] = useState(currentMonth())
   const [recurringMessage, setRecurringMessage] = useState('')
   const [editingRecurring, setEditingRecurring] = useState<RecurringInvoice | null>(null)
+  const [editingCompany, setEditingCompany] = useState<Partner | null>(null)
+  // Janela de mensagem do WhatsApp aberta a partir do orçamento.
+  const [whatsappQuoteId, setWhatsappQuoteId] = useState<string | null>(null)
 
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
@@ -2253,6 +2555,8 @@ function App() {
   const [accountFilter, setAccountFilter] = useState('all')
   const [financeSubtypeFilter, setFinanceSubtypeFilter] = useState<FinanceSubtypeFilter>('all')
   const [selectedFinanceId, setSelectedFinanceId] = useState<string | null>(null)
+  // Seleção múltipla no Fluxo de caixa (Ctrl/Cmd alterna, Shift seleciona o intervalo).
+  const [checkedFinanceIds, setCheckedFinanceIds] = useState<string[]>([])
   const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null)
   const [showOnlyActive, setShowOnlyActive] = useState(true)
   const [selectedInvoiceId, setSelectedInvoiceId] = useState<string | null>(null)
@@ -2261,6 +2565,10 @@ function App() {
   const [selectedMaterialId, setSelectedMaterialId] = useState<string | null>(null)
   const [selectedMovementId, setSelectedMovementId] = useState<string | null>(null)
   const [settlingInvoice, setSettlingInvoice] = useState<Invoice | null>(null)
+  const [settlingInstallment, setSettlingInstallment] = useState<InvoiceInstallment | null>(null)
+  const [invoiceInstallments, setInvoiceInstallments] = useState<InvoiceInstallment[]>([])
+  const [planningInvoice, setPlanningInvoice] = useState<Invoice | null>(null)
+  const [depositQuote, setDepositQuote] = useState<Quote | null>(null)
   const [payables, setPayables] = useState<Payable[]>([])
   const [selectedPayableId, setSelectedPayableId] = useState<string | null>(null)
   const [payingPayable, setPayingPayable] = useState<Payable | null>(null)
@@ -2305,6 +2613,14 @@ function App() {
   const [qualityJobId, setQualityJobId] = useState<string | null>(null)
   // Atalho "Refugo / falha" do job (Preparação → Acabamento).
   const [failureJob, setFailureJob] = useState<PrintJob | null>(null)
+  // Editar / cancelar / reativar job (trilha em job_changes).
+  const [editingJob, setEditingJob] = useState<PrintJob | null>(null)
+  const [jobStatusChange, setJobStatusChange] = useState<{
+    job: PrintJob
+    mode: 'cancel' | 'reactivate'
+  } | null>(null)
+  const [jobLogVersion, setJobLogVersion] = useState(0)
+  const [showCancelledJobs, setShowCancelledJobs] = useState(false)
   const [selectedProductId, setSelectedProductId] = useState<string | null>(null)
   const [selectedQuoteId, setSelectedQuoteId] = useState<string | null>(null)
   const [selectedLotId, setSelectedLotId] = useState<string | null>(null)
@@ -2322,7 +2638,25 @@ function App() {
   const [consumptionQty, setConsumptionQty] = useState('')
   const [consumptionLotId, setConsumptionLotId] = useState('')
 
+  // Estoque de prontos: carregado à parte, a cada loadAll.
+  const [finishedStock, setFinishedStock] = useState<FinishedStockItem[]>([])
+  const [finishedStockMoves, setFinishedStockMoves] = useState<FinishedStockMove[]>([])
+  const [finishedEntryOpen, setFinishedEntryOpen] = useState(false)
+  async function loadFinishedStock() {
+    try {
+      const [stockData, moveData] = await Promise.all([
+        request<{ finished_stock: FinishedStockItem[] }>('/api/finished-stock'),
+        request<{ finished_stock_moves: FinishedStockMove[] }>('/api/finished-stock/moves'),
+      ])
+      setFinishedStock(stockData.finished_stock)
+      setFinishedStockMoves(moveData.finished_stock_moves)
+    } catch {
+      // Servidor antigo sem a rota: a aba fica vazia, o resto do ERP segue.
+    }
+  }
+
   async function loadAll() {
+    void loadFinishedStock()
     const [
       companyData,
       contactData,
@@ -2353,6 +2687,8 @@ function App() {
       jobComponentData,
       jobComponentConsumptionData,
       payableData,
+      installmentData,
+      usageData,
     ] = await Promise.all([
         request<{ companies: Partner[] }>('/api/companies'),
         request<{ contacts: Contact[] }>('/api/contacts'),
@@ -2389,6 +2725,8 @@ function App() {
           '/api/job-component-consumptions',
         ),
         request<{ payables: Payable[] }>('/api/payables'),
+        request<{ invoice_installments: InvoiceInstallment[] }>('/api/invoice-installments'),
+        request<{ material_usages: MaterialUsage[] }>('/api/material-usages'),
       ])
     setCompanies(companyData.companies)
     setContacts(contactData.contacts)
@@ -2397,10 +2735,12 @@ function App() {
     setInvoiceItems(itemData.invoice_items)
     setPrintJobs(jobData.print_jobs)
     setMaterials(materialData.materials)
+    setMaterialUsages(usageData.material_usages)
     setSuppliers(supplierData.suppliers)
     setCashAccounts(accountData.cash_accounts)
     setCashMovements(movementData.cash_movements)
     setInvoiceSettlements(settlementData.invoice_settlements)
+    setInvoiceInstallments(installmentData.invoice_installments)
     setRecurringInvoices(recurringData.recurring_invoices)
     setRecurringOccurrences(occurrenceData.recurring_invoice_occurrences)
     setMaterialLots(materialLotData.material_lots)
@@ -2639,11 +2979,22 @@ function App() {
       ? companies.find((company) => company.id === movement.partyId)?.name ?? 'Cliente removido'
       : suppliers.find((supplier) => supplier.id === movement.partyId)?.name ?? 'Fornecedor removido'
 
-  const openInvoices = invoices.filter((invoice) => !isPaid(invoice))
+  const openInvoices = invoices.filter((invoice) => !isPaid(invoice) && !isCancelled(invoice))
   const overdueInvoices = openInvoices.filter(isOverdue)
   const upcomingInvoices = openInvoices.filter((invoice) => !isOverdue(invoice))
   const paidInvoices = invoices.filter(isPaid)
   const total = (list: Invoice[]) => list.reduce((sum, invoice) => sum + invoice.total, 0)
+  // Já recebido de cada fatura (entrada/parcelas baixadas no caixa).
+  const receivedOf = (invoiceId: string) =>
+    invoiceSettlements
+      .filter((settlement) => settlement.invoiceId === invoiceId)
+      .reduce((sum, settlement) => sum + settlement.amount, 0)
+  const receivedOfInstallment = (installmentId: string) =>
+    invoiceSettlements
+      .filter((settlement) => settlement.installmentId === installmentId)
+      .reduce((sum, settlement) => sum + settlement.amount, 0)
+  const openBalance = (list: Invoice[]) =>
+    list.reduce((sum, invoice) => sum + Math.max(0, invoice.total - receivedOf(invoice.id)), 0)
   const avgDays = paidInvoices.length
     ? Math.round(
         paidInvoices.reduce(
@@ -2658,7 +3009,7 @@ function App() {
     return invoices.filter((invoice) => {
       if (statusFilter === 'draft' && !isDraft(invoice)) return false
       if (statusFilter === 'paid' && !isPaid(invoice)) return false
-      if (statusFilter === 'unpaid' && (isPaid(invoice) || isDraft(invoice))) return false
+      if (statusFilter === 'unpaid' && (isPaid(invoice) || isDraft(invoice) || isCancelled(invoice))) return false
       if (companyFilter !== 'all' && invoice.partnerId !== companyFilter) return false
       if (
         query &&
@@ -2680,6 +3031,12 @@ function App() {
   const activeInvoiceSettlement = activeInvoice
     ? invoiceSettlements.find((settlement) => settlement.invoiceId === activeInvoice.id) ?? null
     : null
+  const activeInstallments = activeInvoice
+    ? invoiceInstallments.filter((part) => part.invoiceId === activeInvoice.id)
+    : []
+  const activeReceived = activeInvoice ? receivedOf(activeInvoice.id) : 0
+  const nextOpenInstallment =
+    [...activeInstallments].sort((a, b) => a.seq - b.seq).find((part) => part.status !== 'paid') ?? null
 
   const invoiceTabs: { id: StatusFilter; label: string; count: number }[] = [
     { id: 'all', label: 'Todas as faturas', count: invoices.length },
@@ -2824,6 +3181,40 @@ function App() {
     })
   }, [financeRows, movementFilter, financeSubtypeFilter, accountFilter, companyFilter, search])
 
+  const checkedFinanceRows = filteredFinanceRows.filter((row) => checkedFinanceIds.includes(row.id))
+  const payableMovementIds = new Set(
+    payables.flatMap((payable) => [payable.cashMovementId, payable.refundMovementId]).filter(Boolean),
+  )
+  const bulkDeletable = checkedFinanceRows.filter(
+    (row) => row.kind === 'movement' && row.movement && !payableMovementIds.has(row.movement.id),
+  )
+  const bulkBlocked = checkedFinanceRows.length - bulkDeletable.length
+
+  function clickFinanceRow(event: ReactMouseEvent, rowId: string) {
+    const ids = filteredFinanceRows.map((row) => row.id)
+    if (event.shiftKey) {
+      event.preventDefault()
+      window.getSelection()?.removeAllRanges()
+      const anchor = selectedFinanceId && ids.includes(selectedFinanceId) ? selectedFinanceId : rowId
+      const [from, to] = [ids.indexOf(anchor), ids.indexOf(rowId)].sort((a, b) => a - b)
+      const range = ids.slice(from, to + 1)
+      setCheckedFinanceIds((current) =>
+        event.ctrlKey || event.metaKey ? Array.from(new Set([...current, ...range])) : range,
+      )
+      return
+    }
+    if (event.ctrlKey || event.metaKey) {
+      setCheckedFinanceIds((current) => {
+        const base = current.length ? current : selectedFinanceId ? [selectedFinanceId] : []
+        return base.includes(rowId) ? base.filter((id) => id !== rowId) : [...base, rowId]
+      })
+      setSelectedFinanceId(rowId)
+      return
+    }
+    setCheckedFinanceIds([])
+    setSelectedFinanceId(rowId)
+  }
+
   const activeFinanceRow =
     filteredFinanceRows.find((row) => row.id === selectedFinanceId) ??
     filteredFinanceRows[0] ??
@@ -2899,9 +3290,35 @@ function App() {
       setBusy(false)
     }
   }
-  const filamentTotal = printJobs.reduce((sum, job) => sum + job.filamentUsed, 0)
+  // Cancelados ficam na lista (com histórico), mas fora do kanban e dos números.
+  const liveJobs = printJobs.filter((job) => !isCancelledJob(job))
+  const cancelledJobsCount = printJobs.length - liveJobs.length
+  const listedJobs = showCancelledJobs ? printJobs : liveJobs
+  const filamentTotal = liveJobs.reduce((sum, job) => sum + job.filamentUsed, 0)
   const filamentMaterials = materials.filter((material) => material.category !== 'aggregate')
-  const aggregateMaterials = materials.filter((material) => material.category === 'aggregate')
+  // Agregados = componentes do produto; insumos (com grupo) têm aba própria.
+  const aggregateMaterials = materials.filter(
+    (material) => material.category === 'aggregate' && !material.supplyGroup,
+  )
+  const supplyMaterials = materials
+    .filter(isSupply)
+    .sort(
+      (a, b) =>
+        supplyStatus(a).level - supplyStatus(b).level || a.name.localeCompare(b.name, 'pt-BR'),
+    )
+  const supplyLowStock = supplyMaterials.filter((material) => supplyStatus(material).level <= 1)
+  const visibleSupplies =
+    supplyFilter === 'all'
+      ? supplyMaterials
+      : supplyMaterials.filter((material) => material.supplyGroup === supplyFilter)
+  const supplyStockValue = supplyMaterials.reduce(
+    (sum, material) => sum + material.currentStock * material.costPerUnit,
+    0,
+  )
+  const monthStart = new Date(new Date().getFullYear(), new Date().getMonth(), 1).getTime()
+  const supplySpentThisMonth = materialUsages
+    .filter((usage) => usage.usedAt >= monthStart)
+    .reduce((sum, usage) => sum + usage.totalCost, 0)
   const lowStock = materials.filter((material) => material.currentStock <= material.minimumStock)
   const filamentLowStock = filamentMaterials.filter(
     (material) => material.currentStock <= material.minimumStock,
@@ -2934,8 +3351,8 @@ function App() {
     : []
 
   // Sector KPIs: WIP, lead time, bottleneck stage and throughput of 30 days.
-  const openJobs = printJobs.filter((job) => job.stage !== 'done')
-  const recentDone = printJobs.filter(
+  const openJobs = liveJobs.filter((job) => job.stage !== 'done')
+  const recentDone = liveJobs.filter(
     (job) =>
       job.stage === 'done' && Boolean(job.completedAt) && (job.completedAt as number) > Date.now() - 30 * 86_400_000,
   )
@@ -2968,9 +3385,17 @@ function App() {
       ? null
       : (selectedMaterial ?? filamentMaterials[0] ?? null)
   const activeAggregate =
-    selectedMaterial?.category === 'aggregate'
+    selectedMaterial?.category === 'aggregate' && !selectedMaterial.supplyGroup
       ? selectedMaterial
       : (aggregateMaterials[0] ?? null)
+  const activeSupply =
+    selectedMaterial && isSupply(selectedMaterial) &&
+    (supplyFilter === 'all' || selectedMaterial.supplyGroup === supplyFilter)
+      ? selectedMaterial
+      : (visibleSupplies[0] ?? null)
+  const activeSupplyUsages = activeSupply
+    ? materialUsages.filter((usage) => usage.materialId === activeSupply.id)
+    : []
 
   // Visão por tipo: só filamentos classificados entram no agrupamento.
   const filamentTypes = [
@@ -3002,13 +3427,13 @@ function App() {
       title: 'Financeiro',
       hint: 'Faturas e recebimentos',
       kpis: [
-        { label: 'A receber', value: brl(total(openInvoices)) },
+        { label: 'A receber', value: brl(openBalance(openInvoices)) },
         {
           label: 'Em atraso',
-          value: brl(total(overdueInvoices)),
+          value: brl(openBalance(overdueInvoices)),
           tone: overdueInvoices.length ? 'neg' : undefined,
         },
-        { label: 'Recebido', value: brl(total(paidInvoices)) },
+        { label: 'Recebido', value: brl(invoiceSettlements.reduce((sum, settlement) => sum + settlement.amount, 0)) },
         { label: 'Prazo médio', value: `${avgDays} dias` },
       ],
     },
@@ -3055,22 +3480,28 @@ function App() {
       id: 'inventory',
       icon: 'cube',
       title: 'Estoque',
-      hint: 'Filamentos, agregados e lotes',
+      hint: 'Filamentos, agregados, insumos e lotes',
       kpis: [
         { label: 'Valor em estoque', value: brl(stockValue) },
+        {
+          label: 'Insumos para repor',
+          value: String(supplyLowStock.length),
+          tone: supplyLowStock.length ? 'neg' : undefined,
+        },
         {
           label: 'Abaixo do mínimo',
           value: String(lowStock.length),
           tone: lowStock.length ? 'neg' : undefined,
         },
         { label: 'Itens', value: String(materials.length) },
-        { label: 'Lotes de produção', value: String(productionLots.length) },
       ],
     },
   ]
 
   const openCreate = (key: CreateKey, initialValues?: Record<string, string>) => {
     setEditingRecurring(null)
+    setEditingCompany(null)
+    setEditingSupply(null)
     setModalInitialValues(initialValues)
     setModalKey(key)
   }
@@ -3084,8 +3515,16 @@ function App() {
       openCreate('aggregate')
       return
     }
+    if (module === 'inventory' && inventoryView === 'supplies') {
+      openCreate('supply', supplyFilter === 'all' ? undefined : { supply_group: supplyFilter })
+      return
+    }
     if (module === 'inventory' && inventoryView === 'lots') {
       openCreate('material-lot')
+      return
+    }
+    if (module === 'inventory' && inventoryView === 'finished') {
+      setFinishedEntryOpen(true)
       return
     }
     if (actionKey) openCreate(actionKey)
@@ -3322,6 +3761,16 @@ function App() {
     }
   }
 
+  async function receiveDeposit(quote: Quote, payload: DepositPayload) {
+    const result = await request<{ number: string }>(`/api/quotes/${quote.id}/deposit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+    await loadAll()
+    setError(`Sinal de ${brl(payload.amount)} recebido. Fatura ${result.number} criada com o restante em aberto.`)
+  }
+
   async function convertQuote(quote: Quote) {
     if (busy) return
     setBusy(true)
@@ -3364,6 +3813,63 @@ function App() {
     await loadAll()
   }
 
+  function openCompanyEditor(company: Partner) {
+    setEditingRecurring(null)
+    setModalInitialValues(undefined)
+    setEditingCompany(company)
+    setModalKey('company')
+  }
+
+  async function updateCompany(values: Record<string, string>) {
+    if (!editingCompany) return
+    await request(`/api/companies/${editingCompany.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: values.name?.trim() || editingCompany.name,
+        phone: values.phone?.trim() || null,
+        email: values.email?.trim() || null,
+        address: values.address?.trim() || null,
+        description: values.description?.trim() || null,
+      }),
+    })
+    setEditingCompany(null)
+    await loadAll()
+  }
+
+  function editSupply(material: Material) {
+    setEditingRecurring(null)
+    setEditingCompany(null)
+    setModalInitialValues(undefined)
+    setEditingSupply(material)
+    setModalKey('supply')
+  }
+
+  async function updateSupply(values: Record<string, string>) {
+    if (!editingSupply) return
+    const numberOr = (raw: string | undefined, fallback: number) =>
+      raw?.trim() ? toNumber(raw) : fallback
+    await request(`/api/materials/${editingSupply.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: values.name?.trim() || editingSupply.name,
+        supply_group: values.supply_group || editingSupply.supplyGroup,
+        color_name: values.color_name?.trim() || null,
+        brand: values.brand?.trim() || null,
+        spec: values.spec?.trim() || null,
+        unit: values.unit?.trim() || editingSupply.unit,
+        current_stock: numberOr(values.current_stock, 0),
+        minimum_stock: numberOr(values.minimum_stock, 0),
+        cost_per_unit: numberOr(values.cost_per_unit, 0),
+        supplier: values.supplier?.trim() || null,
+        location: values.location?.trim() || null,
+      }),
+    })
+    setEditingSupply(null)
+    await loadAll()
+  }
+
   async function createEntity(values: Record<string, string>) {
     if (!modalKey) return
     const config = CREATE[modalKey]
@@ -3386,9 +3892,29 @@ function App() {
       payload.tax_rate = 0
       payload.issue_date = Date.now()
       payload.due_date = payload.due_date ?? null
+      if (values.__plan) {
+        const draft = JSON.parse(values.__plan) as PlanDraft
+        if (draft.mode === 'split') {
+          const plan = planPayload(draft, Number(payload.total) || 0)
+          if ('error' in plan) throw new Error(plan.error)
+          payload.installments = plan
+        }
+      }
     }
     if (modalKey === 'inventory') payload.category = 'filament'
     if (modalKey === 'aggregate') payload.category = 'aggregate'
+    if (modalKey === 'supply') payload.category = 'aggregate'
+    if (modalKey === 'supply-usage') {
+      const materialId = String(payload.material_id ?? '')
+      delete payload.material_id
+      await request(`/api/materials/${materialId}/usages`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+      await loadAll()
+      return
+    }
     if (modalKey === 'material-lot') {
       // Compra → financeiro: paga na hora (saída no caixa) ou conta a pagar.
       payload.payment = {
@@ -3408,7 +3934,7 @@ function App() {
     await loadAll()
   }
 
-  function settleInvoice(invoice: Invoice) {
+  function settleInvoice(invoice: Invoice, installment?: InvoiceInstallment) {
     if (!companies.some((company) => company.id === invoice.partnerId)) {
       setError('Vincule a fatura a um cliente cadastrado antes de baixar.')
       return
@@ -3417,19 +3943,72 @@ function App() {
       setError('Crie um caixa no módulo Caixa antes de baixar faturas.')
       return
     }
+    // Parcelada: recebe a parcela escolhida ou a próxima em aberto.
+    const open = invoiceInstallments
+      .filter((part) => part.invoiceId === invoice.id && part.status !== 'paid')
+      .sort((a, b) => a.seq - b.seq)
+    setSettlingInstallment(installment ?? open[0] ?? null)
     setSettlingInvoice(invoice)
   }
 
-  async function confirmSettlement(invoice: Invoice, accountId: string, date: string) {
+  async function confirmSettlement(invoice: Invoice, accountId: string, date: string, amount: number) {
     await request(`/api/invoices/${invoice.id}/settle`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         cash_account_id: accountId,
         date: new Date(`${date}T00:00:00`).getTime(),
+        amount,
+        ...(settlingInstallment ? { installment_id: settlingInstallment.id } : {}),
       }),
     })
     setSettlingInvoice(null)
+    setSettlingInstallment(null)
+    await loadAll()
+  }
+
+  async function cancelInvoice(invoice: Invoice) {
+    if (busy) return
+    const got = receivedOf(invoice.id)
+    const open = Math.max(0, invoice.total - got)
+    if (
+      !window.confirm(
+        got > 0
+          ? `Cancelar a fatura ${invoice.number}? ${brl(got)} já recebido continua no caixa e ${brl(open)} deixa de ser cobrado. Dá para reabrir depois.`
+          : `Cancelar a fatura ${invoice.number}? ${brl(open)} deixa de ser cobrado. Dá para reabrir depois.`,
+      )
+    )
+      return
+    setBusy(true)
+    try {
+      await request(`/api/invoices/${invoice.id}/cancel`, { method: 'POST' })
+      await loadAll()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Não foi possível cancelar a fatura.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function reopenInvoice(invoice: Invoice) {
+    if (busy) return
+    setBusy(true)
+    try {
+      await request(`/api/invoices/${invoice.id}/reopen`, { method: 'POST' })
+      await loadAll()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Não foi possível reabrir a fatura.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function saveInstallmentPlan(invoice: Invoice, plan: PlanPayload) {
+    await request(`/api/invoices/${invoice.id}/installments`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(plan),
+    })
     await loadAll()
   }
 
@@ -3619,17 +4198,22 @@ function App() {
     }
   }
 
-  async function reverseSettlement(invoiceId: string) {
+  // Sem settlementId estorna a última baixa da fatura (em parcelada, a última parcela recebida).
+  async function reverseSettlement(invoiceId: string, settlementId?: string) {
     if (busy) return
     if (
       !window.confirm(
-        'Estornar a baixa? O lançamento será excluído do caixa e a fatura voltará a ficar em aberto.',
+        'Estornar a baixa? O lançamento será excluído do caixa e o valor voltará a ficar em aberto na fatura.',
       )
     )
       return
     setBusy(true)
     try {
-      await request(`/api/invoices/${invoiceId}/reverse`, { method: 'POST' })
+      await request(`/api/invoices/${invoiceId}/reverse`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(settlementId ? { settlement_id: settlementId } : {}),
+      })
       setSelectedMovementId(null)
       await loadAll()
     } catch (reason) {
@@ -3640,6 +4224,17 @@ function App() {
   }
 
   async function confirmDelete(target: DeleteTarget, confirmation: string) {
+    if (target.kind === 'movements') {
+      await request('/api/cash-movements/bulk-delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids: target.movements.map((movement) => movement.id), confirmation }),
+      })
+      setCheckedFinanceIds([])
+      setSelectedFinanceId(null)
+      await loadAll()
+      return
+    }
     let endpoint = ''
     if (target.kind === 'invoice') endpoint = `/api/invoices/${target.invoice.id}`
     else if (target.kind === 'movement') endpoint = `/api/cash-movements/${target.movement.id}`
@@ -3647,6 +4242,7 @@ function App() {
     else if (target.kind === 'quote') endpoint = `/api/quotes/${target.quote.id}`
     else if (target.kind === 'product') endpoint = `/api/products/${target.product.id}`
     else if (target.kind === 'material') endpoint = `/api/materials/${target.material.id}`
+    else if (target.kind === 'material-usage') endpoint = `/api/material-usages/${target.usage.id}`
     else if (target.kind === 'material-lot') endpoint = `/api/material-lots/${target.lot.id}`
     else endpoint = `/api/production-lots/${target.lot.id}`
     await request(endpoint, {
@@ -3665,6 +4261,22 @@ function App() {
   }
 
   function deleteDescription(target: DeleteTarget) {
+    if (target.kind === 'movements') {
+      const total = (type: 'in' | 'out') =>
+        target.movements
+          .filter((movement) => movement.type === type)
+          .reduce((sum, movement) => sum + movement.amount, 0)
+      return {
+        title: `Excluir ${target.movements.length} lançamentos`,
+        confirmLabel: `Excluir ${target.movements.length} lançamentos`,
+        summary: [
+          { label: 'Lançamentos', value: String(target.movements.length) },
+          { label: 'Entradas', value: brl(total('in')) },
+          { label: 'Saídas', value: brl(total('out')) },
+        ],
+        hint: 'Os lançamentos saem do caixa e do saldo de uma vez. Se algum tiver virado baixa de fatura ou pagamento de conta a pagar, nada é excluído.',
+      }
+    }
     if (target.kind === 'invoice')
       return {
         title: 'Excluir fatura',
@@ -3728,13 +4340,31 @@ function App() {
         hint: 'O cadastro, o histórico de versões e os cálculos serão removidos. Jobs e orçamentos existentes mantêm os valores já copiados.',
       }
     }
+    if (target.kind === 'material-usage')
+      return {
+        title: 'Desfazer uso de insumo',
+        confirmLabel: 'Desfazer uso',
+        summary: [
+          { label: 'Insumo', value: target.usage.materialName ?? 'Insumo removido' },
+          { label: 'Quantidade', value: `${qty(target.usage.quantity)} ${target.usage.unit ?? ''}` },
+          { label: 'Data', value: dateLabel(target.usage.usedAt) },
+        ],
+        hint: 'A quantidade volta para o estoque e para os mesmos lotes de compra.',
+      }
     if (target.kind === 'material')
       return {
         title: 'Excluir material',
         confirmLabel: 'Excluir material',
         summary: [
           { label: 'Material', value: target.material.name },
-          { label: 'Tipo', value: target.material.category === 'aggregate' ? 'Agregado' : 'Filamento' },
+          {
+            label: 'Tipo',
+            value: isSupply(target.material)
+              ? `Insumo · ${supplyGroupLabel(target.material.supplyGroup)}`
+              : target.material.category === 'aggregate'
+                ? 'Agregado'
+                : 'Filamento',
+          },
           {
             label: 'Estoque',
             value: `${target.material.currentStock} ${target.material.unit}`,
@@ -3777,6 +4407,9 @@ function App() {
 
   const activeQuote =
     filteredQuotes.find((quote) => quote.id === selectedQuoteId) ?? filteredQuotes[0] ?? null
+  const activeQuoteCompany = activeQuote?.partnerId
+    ? companies.find((company) => company.id === activeQuote.partnerId) ?? null
+    : null
   const activeQuoteItems = activeQuote
     ? quoteItems.filter((item) => item.quoteId === activeQuote.id)
     : []
@@ -3841,6 +4474,7 @@ function App() {
             description: entry.description,
             quantity: entry.quantity,
             unit_price: entry.unitPrice,
+            from_stock: entry.fromStock ?? 0,
           })),
         }),
       })
@@ -3931,7 +4565,11 @@ function App() {
       : module === 'inventory'
         ? inventoryView === 'aggregates'
           ? 'Novo agregado'
-          : inventoryView === 'lots'
+          : inventoryView === 'supplies'
+            ? 'Novo insumo'
+            : inventoryView === 'finished'
+            ? 'Lançar entrada'
+            : inventoryView === 'lots'
             ? 'Lançar compra'
             : 'Novo filamento'
         : header.action
@@ -3958,10 +4596,26 @@ function App() {
               }}
             >
               {item.label}
+              {item.id === 'inventory' && supplyLowStock.length > 0 && (
+                <em
+                  className="nav-alert"
+                  title={`${supplyLowStock.length} insumo(s) para repor`}
+                  aria-label={`${supplyLowStock.length} insumo(s) para repor`}
+                >
+                  {supplyLowStock.length}
+                </em>
+              )}
             </button>
           ))}
         </nav>
         <div className="top-actions">
+          <AlertsBell
+            onNavigate={(target) => {
+              setModule(target as Module)
+              setSearch('')
+            }}
+            onOpenSettings={() => setModule('settings')}
+          />
           <ThemeToggle />
           <button className="icon-btn" title="Buscar" onClick={() => searchRef.current?.focus()}>
             <Icon name="search" size={15} />
@@ -3975,6 +4629,18 @@ function App() {
           <span className="avatar" title={userName}>
             {initials(userName)}
           </span>
+          <button
+            className={`icon-btn${module === 'settings' ? ' active' : ''}`}
+            title="Configurações"
+            aria-label="Configurações"
+            aria-pressed={module === 'settings'}
+            onClick={() => {
+              setModule('settings')
+              setSearch('')
+            }}
+          >
+            <Icon name="gear" size={15} />
+          </button>
           <form method="post" action="/auth/freebuff/signout">
             <button className="icon-btn" title="Sair">
               <Icon name="logout" size={15} />
@@ -3989,7 +4655,7 @@ function App() {
             <h1>{header.title}</h1>
             <p>{header.subtitle}</p>
           </div>
-          {module !== 'dashboard' && (
+          {module !== 'dashboard' && module !== 'settings' && (
             <button className="primary" onClick={openActionButton}>
               <Icon name="plus" size={14} />
               {actionLabel}
@@ -4011,17 +4677,28 @@ function App() {
 
         {module === 'dashboard' && (
           <>
+            {supplyLowStock.length > 0 && (
+              <SupplyAlert
+                supplies={supplyLowStock}
+                onOpen={() => {
+                  setSupplyFilter('all')
+                  setSelectedMaterialId(supplyLowStock[0].id)
+                  setInventoryView('supplies')
+                  setModule('inventory')
+                }}
+              />
+            )}
             <div className="stats">
               <Stat
                 label="A receber"
-                value={brl(total(openInvoices))}
+                value={brl(openBalance(openInvoices))}
                 note={`${openInvoices.length} fatura(s) em aberto`}
                 icon="coins"
                 art
               />
               <Stat
                 label="Em atraso"
-                value={brl(total(overdueInvoices))}
+                value={brl(openBalance(overdueInvoices))}
                 note={`${overdueInvoices.length} fatura(s) vencida(s)`}
                 tone={overdueInvoices.length ? 'neg' : undefined}
                 icon="warn"
@@ -4055,6 +4732,8 @@ function App() {
           </>
         )}
 
+        {module === 'settings' && <SettingsView session={session} userName={userName} />}
+
         {module === 'financeiro' && (
           <>
             <div className="segmented subnav" role="tablist" aria-label="Visões financeiras">
@@ -4066,6 +4745,14 @@ function App() {
               >
                 Fluxo de caixa
                 <em>{cashMovements.length}</em>
+              </button>
+              <button
+                role="tab"
+                aria-selected={financeView === 'extrato'}
+                className={financeView === 'extrato' ? 'active' : undefined}
+                onClick={() => setFinanceView('extrato')}
+              >
+                Importar extrato
               </button>
               <button
                 role="tab"
@@ -4095,6 +4782,25 @@ function App() {
                 <em>{displayedAccounts.length}</em>
               </button>
             </div>
+
+            {/* ==================== IMPORTAR EXTRATO BANCÁRIO ==================== */}
+            {financeView === 'extrato' && (
+              <BankImportView
+                cashAccounts={cashAccounts}
+                companies={companies}
+                suppliers={suppliers}
+                categories={Array.from(
+                  new Set(
+                    cashMovements
+                      .map((movement) => movement.category)
+                      .filter((category): category is string => Boolean(category)),
+                  ),
+                ).sort((a, b) => a.localeCompare(b, 'pt-BR'))}
+                onImported={loadAll}
+                onPartiesChanged={loadAll}
+                onNotice={setNotice}
+              />
+            )}
 
             {/* ==================== FLUXO DE CAIXA (unificado) ==================== */}
             {financeView === 'fluxo' && (
@@ -4134,13 +4840,13 @@ function App() {
                   </Stat>
                   <Stat
                     label="A receber"
-                    value={brl(total(openInvoices))}
+                    value={brl(openBalance(openInvoices))}
                     note={`${openInvoices.length} fatura(s) em aberto`}
                     icon="coins"
                   />
                   <Stat
                     label="Vencidas"
-                    value={brl(total(overdueInvoices))}
+                    value={brl(openBalance(overdueInvoices))}
                     note={`${overdueInvoices.length} fatura(s) atrasada(s)`}
                     tone="neg"
                     icon="warn"
@@ -4241,15 +4947,26 @@ function App() {
                   <section className="list-panel" aria-label="Movimentações financeiras">
                     <div className="list-head">
                       <h3>Movimentações</h3>
-                      <span>{filteredFinanceRows.length}</span>
+                      <span title="Segure Ctrl para marcar vários ou Shift para marcar um intervalo">
+                        {checkedFinanceRows.length > 1
+                          ? `${checkedFinanceRows.length} selecionados`
+                          : filteredFinanceRows.length}
+                      </span>
                     </div>
                     {filteredFinanceRows.length ? (
                       <ul className="rows">
                         {filteredFinanceRows.map((row) => (
                           <li key={row.id}>
                             <button
-                              className={`row ${selectedFinanceId === row.id ? 'selected' : ''}`}
-                              onClick={() => setSelectedFinanceId(row.id)}
+                              className={`row ${
+                                (checkedFinanceRows.length > 1
+                                  ? checkedFinanceIds.includes(row.id)
+                                  : selectedFinanceId === row.id)
+                                  ? 'selected'
+                                  : ''
+                              }`}
+                              aria-pressed={checkedFinanceIds.includes(row.id) || undefined}
+                              onClick={(event) => clickFinanceRow(event, row.id)}
                             >
                               <span className="ava">{initials(row.partyName ?? '')}</span>
                               <span className="row-main">
@@ -4289,7 +5006,87 @@ function App() {
                   </section>
 
                   <section className="detail" aria-label="Detalhe do movimento">
-                    {activeFinanceRow ? (
+                    {checkedFinanceRows.length > 1 ? (
+                      <>
+                        <div className="detail-head">
+                          <div>
+                            <small className="kicker">Seleção múltipla</small>
+                            <h3>{checkedFinanceRows.length} lançamentos selecionados</h3>
+                            <span className="pill paid">Ctrl alterna · Shift seleciona o intervalo</span>
+                          </div>
+                        </div>
+                        <div className="tiles">
+                          <div className="tile">
+                            <span>
+                              <small>Entradas</small>
+                              <strong>
+                                {brl(
+                                  checkedFinanceRows
+                                    .filter((row) => row.type === 'in')
+                                    .reduce((sum, row) => sum + row.amount, 0),
+                                )}
+                              </strong>
+                            </span>
+                          </div>
+                          <div className="tile">
+                            <span>
+                              <small>Saídas</small>
+                              <strong>
+                                {brl(
+                                  checkedFinanceRows
+                                    .filter((row) => row.type === 'out')
+                                    .reduce((sum, row) => sum + row.amount, 0),
+                                )}
+                              </strong>
+                            </span>
+                          </div>
+                          <div className="tile">
+                            <span>
+                              <small>Podem ser excluídos</small>
+                              <strong>{bulkDeletable.length}</strong>
+                            </span>
+                          </div>
+                        </div>
+                        {bulkBlocked > 0 && (
+                          <p className="calc-hint">
+                            {bulkBlocked} lançamento(s) da seleção não entram na exclusão: baixas de fatura usam o estorno da baixa
+                            e pagamentos de conta a pagar usam o estorno na aba A pagar.
+                          </p>
+                        )}
+                        <div className="detail-foot">
+                          <div className="foot-values">
+                            <span>
+                              <small>Saldo da seleção</small>
+                              <strong>
+                                {brl(
+                                  checkedFinanceRows.reduce(
+                                    (sum, row) => sum + (row.type === 'in' ? row.amount : -row.amount),
+                                    0,
+                                  ),
+                                )}
+                              </strong>
+                            </span>
+                          </div>
+                          <div className="foot-actions">
+                            <button className="ghost" onClick={() => setCheckedFinanceIds([])}>
+                              Limpar seleção
+                            </button>
+                            <button
+                              className="pay-btn"
+                              disabled={busy || !bulkDeletable.length}
+                              onClick={() =>
+                                setPendingDelete({
+                                  kind: 'movements',
+                                  movements: bulkDeletable.map((row) => row.movement as CashMovement),
+                                })
+                              }
+                            >
+                              Excluir {bulkDeletable.length} lançamento(s)
+                            </button>
+                          </div>
+                        </div>
+                      </>
+                    ) : activeFinanceRow ? (
                       <>
                         <div className="detail-head">
                           <div>
@@ -4396,7 +5193,10 @@ function App() {
                                   className="pay-btn"
                                   disabled={busy}
                                   onClick={() =>
-                                    void reverseSettlement(activeFinanceRow.invoiceId as string)
+                                    void reverseSettlement(
+                                      activeFinanceRow.invoiceId as string,
+                                      activeFinanceRow.settlementId ?? undefined,
+                                    )
                                   }
                                 >
                                   Estornar baixa
@@ -4448,7 +5248,7 @@ function App() {
                 <div className="stats">
                   <Stat
                     label="Em atraso"
-                    value={brl(total(overdueInvoices))}
+                    value={brl(openBalance(overdueInvoices))}
                     note={`${overdueInvoices.length} fatura(s) vencida(s)`}
                     tone="neg"
                     icon="warn"
@@ -4456,7 +5256,7 @@ function App() {
                   />
                   <Stat
                     label="A vencer"
-                    value={brl(total(upcomingInvoices))}
+                    value={brl(openBalance(upcomingInvoices))}
                     note="em aberto no período"
                     icon="calendar"
                   >
@@ -4464,7 +5264,7 @@ function App() {
                   </Stat>
                   <Stat
                     label="Saldo a receber"
-                    value={brl(total(openInvoices))}
+                    value={brl(openBalance(openInvoices))}
                     note="aguardando pagamento"
                     icon="coins"
                   >
@@ -4783,20 +5583,51 @@ function App() {
                           )}
                         </div>
 
+                        <div className="plan-section">
+                          <div className="plan-section-head">
+                            <strong>
+                              {activeInstallments.length
+                                ? `Parcelado em ${activeInstallments.length}x`
+                                : 'Recebimento à vista'}
+                            </strong>
+                            {!isPaid(activeInvoice) && !isCancelled(activeInvoice) && !activeInvoiceSettlement && (
+                              <button
+                                type="button"
+                                className="plan-adjust"
+                                disabled={busy}
+                                onClick={() => setPlanningInvoice(activeInvoice)}
+                              >
+                                {activeInstallments.length ? 'Ajustar parcelamento' : 'Parcelar'}
+                              </button>
+                            )}
+                          </div>
+                          {activeInstallments.length > 0 && (
+                            <InstallmentList
+                              parts={activeInstallments}
+                              busy={busy}
+                              cancelled={isCancelled(activeInvoice)}
+                              receivedOf={receivedOfInstallment}
+                              onReceive={(part) => settleInvoice(activeInvoice, part)}
+                            />
+                          )}
+                        </div>
+
                         <div className="detail-foot">
                           <div className="foot-values">
-                            <span>
-                              <small>Sub total</small>
-                              <strong>{brl(activeInvoice.subtotal)}</strong>
-                            </span>
                             <span>
                               <small>Total</small>
                               <strong>{brl(activeInvoice.total)}</strong>
                             </span>
                             <span>
-                              <small>Saldo devido</small>
+                              <small>Recebido</small>
+                              <strong>{brl(activeReceived)}</strong>
+                            </span>
+                            <span>
+                              <small>{isCancelled(activeInvoice) ? 'Cancelado' : 'Saldo devido'}</small>
                               <strong>
-                                {isPaid(activeInvoice) ? brl(0) : brl(activeInvoice.total)}
+                                {isPaid(activeInvoice)
+                                  ? brl(0)
+                                  : brl(Math.max(0, activeInvoice.total - activeReceived))}
                               </strong>
                             </span>
                           </div>
@@ -4818,21 +5649,52 @@ function App() {
                                 <Icon name="trash" size={14} />
                               </button>
                             )}
-                            {isPaid(activeInvoice) && activeInvoiceSettlement ? (
+                            {!isPaid(activeInvoice) && !isCancelled(activeInvoice) && (
+                              <button
+                                className="round-btn"
+                                title="Cancelar fatura (o que já foi recebido fica no caixa)"
+                                aria-label="Cancelar fatura"
+                                disabled={busy}
+                                onClick={() => void cancelInvoice(activeInvoice)}
+                              >
+                                <Icon name="close" size={14} />
+                              </button>
+                            )}
+                            {isCancelled(activeInvoice) && (
                               <button
                                 className="pay-btn"
                                 disabled={busy}
+                                onClick={() => void reopenInvoice(activeInvoice)}
+                              >
+                                Reabrir fatura
+                              </button>
+                            )}
+                            {activeInvoiceSettlement && !isCancelled(activeInvoice) && (
+                              <button
+                                className={isPaid(activeInvoice) ? 'pay-btn' : 'ghost'}
+                                disabled={busy}
+                                title="Desfaz a última baixa desta fatura"
                                 onClick={() => void reverseSettlement(activeInvoice.id)}
                               >
-                                Estornar baixa
+                                {activeInstallments.length ? 'Estornar última baixa' : 'Estornar baixa'}
                               </button>
-                            ) : (
+                            )}
+                            {!isPaid(activeInvoice) && !isCancelled(activeInvoice) && (
                               <button
                                 className="pay-btn"
-                                disabled={isPaid(activeInvoice)}
+                                disabled={busy}
                                 onClick={() => settleInvoice(activeInvoice)}
                               >
-                                {isPaid(activeInvoice) ? 'Paga' : 'Baixar no caixa'}
+                                {nextOpenInstallment
+                                  ? nextOpenInstallment.isDownPayment
+                                    ? 'Receber entrada'
+                                    : `Receber parcela ${nextOpenInstallment.seq}`
+                                  : 'Baixar no caixa'}
+                              </button>
+                            )}
+                            {isPaid(activeInvoice) && !activeInvoiceSettlement && (
+                              <button className="pay-btn" disabled>
+                                Paga
                               </button>
                             )}
                           </div>
@@ -5267,7 +6129,10 @@ function App() {
                                   className="pay-btn"
                                   disabled={busy}
                                   onClick={() =>
-                                    void reverseSettlement(activeMovementSettlement.invoiceId)
+                                    void reverseSettlement(
+                                      activeMovementSettlement.invoiceId,
+                                      activeMovementSettlement.id,
+                                    )
                                   }
                                 >
                                   Estornar baixa
@@ -5460,6 +6325,37 @@ function App() {
                               : 'Sem cliente'}
                           </strong>
                         </div>
+                        {activeQuoteCompany && (
+                          <div className="quote-client-contact">
+                            {activeQuoteCompany.phone && <span>{activeQuoteCompany.phone}</span>}
+                            {activeQuoteCompany.email && (
+                              <a href={`mailto:${activeQuoteCompany.email}`}>
+                                {activeQuoteCompany.email}
+                              </a>
+                            )}
+                            <div className="quote-client-actions">
+                              {whatsappUrl(activeQuoteCompany.phone) && (
+                                <button
+                                  type="button"
+                                  className="quote-whatsapp"
+                                  title="Escolher mensagem e abrir no WhatsApp"
+                                  onClick={() => setWhatsappQuoteId(activeQuote.id)}
+                                >
+                                  WhatsApp
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="quote-client-edit"
+                                onClick={() => openCompanyEditor(activeQuoteCompany)}
+                              >
+                                {activeQuoteCompany.phone || activeQuoteCompany.email
+                                  ? 'Editar contato'
+                                  : '+ Telefone e e-mail'}
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </div>
                       <div className="quote-meta-box">
                         <small>Validade</small>
@@ -5485,7 +6381,19 @@ function App() {
                           {activeQuoteRows.map(({ item, product, cost }) => (
                             <li className="quote-item-row" key={item.id}>
                               <span className="quote-item-code">{product?.sku || '—'}</span>
-                              <span className="quote-item-name">{item.description}</span>
+                              <span className="quote-item-name">
+                                {item.description}
+                                {item.fromStock > 0 && (
+                                  <span
+                                    className="quote-item-from-stock"
+                                    title="Peças do estoque de prontos: não vão para a produção e saem do estoque ao faturar"
+                                  >
+                                    {item.fromStock >= item.quantity
+                                      ? 'pronta entrega'
+                                      : `${qty(item.fromStock)} de ${qty(item.quantity)} pronta entrega`}
+                                  </span>
+                                )}
+                              </span>
                               <span className="quote-item-cost">{brl(cost)}</span>
                               <span className="quote-item-sale">{brl(item.total)}</span>
                               <span className="quote-item-actions">
@@ -5711,6 +6619,21 @@ function App() {
                             </>
                           )}
                         </div>
+                        {!activeQuote.convertedInvoiceId && (
+                          <button
+                            type="button"
+                            className="quote-foot-btn"
+                            disabled={busy}
+                            title="Recebe a entrada agora e cria a fatura, sem finalizar o pedido"
+                            onClick={() => {
+                              if (!cashAccounts.length)
+                                return setError('Crie um caixa no Financeiro antes de receber o sinal.')
+                              setDepositQuote(activeQuote)
+                            }}
+                          >
+                            Receber sinal
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="quote-foot-btn primary"
@@ -5788,15 +6711,16 @@ function App() {
 
             {productionView === 'queue' && (
               <>
+            <MercadoLivreStrip onSynced={() => void loadAll()} />
             <div className="stats">
               <Stat label="Jobs ativos" value={String(openJobs.length)} note="na fila ou imprimindo" icon="printer" art />
-              <Stat label="Concluídos" value={String(printJobs.length - openJobs.length)} note="finalizados" icon="check">
-                <MiniBars values={printJobs.map((job) => job.filamentUsed)} />
+              <Stat label="Concluídos" value={String(liveJobs.length - openJobs.length)} note="finalizados" icon="check">
+                <MiniBars values={liveJobs.map((job) => job.filamentUsed)} />
               </Stat>
               <Stat label="Filamento usado" value={`${filamentTotal.toFixed(0)} g`} note="acumulado" icon="cube" />
               <Stat
                 label="Receita dos jobs"
-                value={brl(printJobs.reduce((sum, job) => sum + job.sellPrice, 0))}
+                value={brl(liveJobs.reduce((sum, job) => sum + job.sellPrice, 0))}
                 note="preço de venda"
                 icon="coins"
               />
@@ -5820,12 +6744,12 @@ function App() {
               <div className="kpi">
                 <small>Concluídos (30 dias)</small>
                 <strong>{recentDone.length}</strong>
-                <em>{printJobs.filter((job) => job.stage === 'done').length} no total</em>
+                <em>{liveJobs.filter((job) => job.stage === 'done').length} no total</em>
               </div>
             </div>
             <div className="kanban" aria-label="Kanban de produção">
               {JOB_STAGES.map((stage) => {
-                const columnJobs = printJobs.filter(
+                const columnJobs = liveJobs.filter(
                   (job) => (job.stage || stageForStatus(job.status)) === stage.key,
                 )
                 return (
@@ -5936,11 +6860,21 @@ function App() {
               <section className="list-panel" aria-label="Lista de jobs">
                 <div className="list-head">
                   <h3>Fila de impressão</h3>
-                  <span>{printJobs.length}</span>
+                  <span>{listedJobs.length}</span>
                 </div>
-                {printJobs.length ? (
+                {cancelledJobsCount > 0 && (
+                  <label className="list-filter-toggle">
+                    <input
+                      type="checkbox"
+                      checked={showCancelledJobs}
+                      onChange={(event) => setShowCancelledJobs(event.target.checked)}
+                    />
+                    Mostrar cancelados ({cancelledJobsCount})
+                  </label>
+                )}
+                {listedJobs.length ? (
                   <ul className="rows">
-                    {printJobs.map((job) => {
+                    {listedJobs.map((job) => {
                       const status = jobStatus(job.status)
                       return (
                         <li key={job.id}>
@@ -5992,7 +6926,20 @@ function App() {
                         </div>
                       </div>
                     </div>
+                    {isCancelledJob(activeJob) && (
+                      <div className="job-cancelled-banner" role="status">
+                        <strong>Job cancelado</strong>
+                        {activeJob.cancelledAt ? ` em ${dateTimeLabel(activeJob.cancelledAt)}` : ''}
+                        {activeJob.cancelReason ? `. Motivo: ${activeJob.cancelReason}` : ''}
+                      </div>
+                    )}
                     <div className="tiles">
+                      <div className="tile">
+                        <span>
+                          <small>Peças</small>
+                          <strong>{activeJob.quantity ?? 1}</strong>
+                        </span>
+                      </div>
                       <div className="tile">
                         <span>
                           <small>Filamento</small>
@@ -6179,6 +7126,7 @@ function App() {
                         ))}
                       </ul>
                     </div>
+                    <JobChangeLog jobId={activeJob.id} version={jobLogVersion + activeJob.updatedAt} />
                     <div className="detail-foot">
                       <div className="foot-values">
                         <span>
@@ -6191,36 +7139,62 @@ function App() {
                         </span>
                       </div>
                       <div className="foot-actions">
-                        <button
-                          className="tiny-btn"
-                          disabled={busy}
-                          onClick={() => {
-                            if (canQuickReportFailure(activeJob)) {
-                              setFailureJob(activeJob)
-                              return
-                            }
-                            setQualityJobId(activeJob.id)
-                            setProductionView('quality')
-                          }}
-                        >
-                          {canQuickReportFailure(activeJob) ? 'Refugo / falha' : 'Registrar falha'}
-                        </button>
-                        <button
-                          className="tiny-btn"
-                          disabled={busy || activeJob.stage === 'done'}
-                          onClick={() =>
-                            requestStageMove(activeJob, JOB_STAGE_KEYS[stageIndex(activeJob.stage) + 1])
-                          }
-                        >
-                          Avançar fase
-                        </button>
-                        <button
-                          className="pay-btn"
-                          disabled={busy || jobStatus(activeJob.status).tone === 'paid'}
-                          onClick={() => void completeJob(activeJob)}
-                        >
-                          {jobStatus(activeJob.status).tone === 'paid' ? 'Concluído' : 'Concluir job'}
-                        </button>
+                        {isCancelledJob(activeJob) ? (
+                          <button
+                            className="pay-btn"
+                            disabled={busy}
+                            onClick={() => setJobStatusChange({ job: activeJob, mode: 'reactivate' })}
+                          >
+                            Reativar job
+                          </button>
+                        ) : (
+                          <>
+                            <button
+                              className="tiny-btn"
+                              disabled={busy}
+                              onClick={() => setEditingJob(activeJob)}
+                            >
+                              Editar
+                            </button>
+                            <button
+                              className="tiny-btn"
+                              disabled={busy}
+                              onClick={() => setJobStatusChange({ job: activeJob, mode: 'cancel' })}
+                            >
+                              Cancelar job
+                            </button>
+                            <button
+                              className="tiny-btn"
+                              disabled={busy}
+                              onClick={() => {
+                                if (canQuickReportFailure(activeJob)) {
+                                  setFailureJob(activeJob)
+                                  return
+                                }
+                                setQualityJobId(activeJob.id)
+                                setProductionView('quality')
+                              }}
+                            >
+                              {canQuickReportFailure(activeJob) ? 'Refugo / falha' : 'Registrar falha'}
+                            </button>
+                            <button
+                              className="tiny-btn"
+                              disabled={busy || activeJob.stage === 'done'}
+                              onClick={() =>
+                                requestStageMove(activeJob, JOB_STAGE_KEYS[stageIndex(activeJob.stage) + 1])
+                              }
+                            >
+                              Avançar fase
+                            </button>
+                            <button
+                              className="pay-btn"
+                              disabled={busy || jobStatus(activeJob.status).tone === 'paid'}
+                              onClick={() => void completeJob(activeJob)}
+                            >
+                              {jobStatus(activeJob.status).tone === 'paid' ? 'Concluído' : 'Concluir job'}
+                            </button>
+                          </>
+                        )}
                       </div>
                     </div>
                   </>
@@ -6366,6 +7340,27 @@ function App() {
               >
                 Agregados
                 <em>{aggregateMaterials.length}</em>
+              </button>
+              <button
+                role="tab"
+                aria-selected={inventoryView === 'supplies'}
+                className={inventoryView === 'supplies' ? 'active' : undefined}
+                onClick={() => setInventoryView('supplies')}
+              >
+                Insumos
+                <em className={supplyLowStock.length ? 'alert' : undefined}>
+                  {supplyLowStock.length ? `${supplyLowStock.length} repor` : supplyMaterials.length}
+                </em>
+              </button>
+              <button
+                role="tab"
+                aria-selected={inventoryView === 'finished'}
+                className={inventoryView === 'finished' ? 'active' : undefined}
+                onClick={() => setInventoryView('finished')}
+                title="Produtos prontos para pronta entrega"
+              >
+                Prontos
+                <em>{finishedStock.filter((item) => item.onHand > 0).length}</em>
               </button>
               <button
                 role="tab"
@@ -7152,6 +8147,310 @@ function App() {
               </>
             )}
 
+            {inventoryView === 'supplies' && (
+              <>
+                {supplyLowStock.length > 0 && (
+                  <SupplyAlert supplies={supplyLowStock} />
+                )}
+                <div className="stats">
+                  <Stat
+                    label="Insumos"
+                    value={String(supplyMaterials.length)}
+                    note="acabamento, montagem e embalagem"
+                    icon="cube"
+                    art
+                  />
+                  <Stat
+                    label="Para repor"
+                    value={String(supplyLowStock.length)}
+                    note={supplyLowStock.length ? 'no mínimo ou abaixo' : 'nada no mínimo'}
+                    tone={supplyLowStock.length ? 'neg' : 'pos'}
+                    icon="warn"
+                  />
+                  <Stat
+                    label="Valor em estoque"
+                    value={brl(supplyStockValue)}
+                    note="custo dos insumos"
+                    icon="coins"
+                  />
+                  <Stat
+                    label="Gasto no mês"
+                    value={brl(supplySpentThisMonth)}
+                    note="usos registrados"
+                    icon="coins"
+                  />
+                </div>
+                <div className="segmented supply-filter" role="tablist" aria-label="Uso do insumo">
+                  {([{ value: 'all', label: 'Todos' }, ...SUPPLY_GROUPS] as { value: SupplyFilter; label: string }[]).map(
+                    (group) => {
+                      const items =
+                        group.value === 'all'
+                          ? supplyMaterials
+                          : supplyMaterials.filter((material) => material.supplyGroup === group.value)
+                      return (
+                        <button
+                          key={group.value}
+                          role="tab"
+                          aria-selected={supplyFilter === group.value}
+                          className={supplyFilter === group.value ? 'active' : undefined}
+                          onClick={() => setSupplyFilter(group.value)}
+                        >
+                          {group.label}
+                          <em>{items.length}</em>
+                        </button>
+                      )
+                    },
+                  )}
+                </div>
+                <div className="board">
+                  <section className="list-panel" aria-label="Lista de insumos">
+                    <div className="list-head">
+                      <h3>Insumos</h3>
+                      <span>{visibleSupplies.length}</span>
+                    </div>
+                    {visibleSupplies.length ? (
+                      <ul className="rows">
+                        {visibleSupplies.map((material) => {
+                          const status = supplyStatus(material)
+                          return (
+                            <li key={material.id}>
+                              <button
+                                className={`row ${activeSupply?.id === material.id ? 'selected' : ''}`}
+                                onClick={() => setSelectedMaterialId(material.id)}
+                              >
+                                <span className="ava">{initials(material.name)}</span>
+                                <span className="row-main">
+                                  <strong>{material.name}</strong>
+                                  <small>
+                                    {supplyDetails(material) || supplyGroupLabel(material.supplyGroup)}
+                                    {' · mín. '}
+                                    {qty(material.minimumStock)} {material.unit}
+                                  </small>
+                                </span>
+                                <span className={`pill ${status.pill}`}>{status.label}</span>
+                                <span className="amount">
+                                  {qty(material.currentStock)} {material.unit}
+                                </span>
+                              </button>
+                            </li>
+                          )
+                        })}
+                      </ul>
+                    ) : (
+                      <div className="list-empty">
+                        <p>Nenhum insumo cadastrado{supplyFilter === 'all' ? '' : ' neste grupo'}.</p>
+                        <button
+                          className="ghost-light"
+                          onClick={() =>
+                            openCreate('supply', supplyFilter === 'all' ? undefined : { supply_group: supplyFilter })
+                          }
+                        >
+                          Novo insumo
+                        </button>
+                      </div>
+                    )}
+                  </section>
+                  <section className="detail" aria-label="Detalhes do insumo">
+                    {activeSupply ? (
+                      <>
+                        <div className="detail-head">
+                          <div>
+                            <small className="kicker">{supplyGroupLabel(activeSupply.supplyGroup)}</small>
+                            <h3>{activeSupply.name}</h3>
+                            <span className="chip-light">{supplyStatus(activeSupply).label}</span>
+                            <p className="filament-meta">
+                              {[supplyDetails(activeSupply), activeSupply.location]
+                                .filter(Boolean)
+                                .join(' · ') || 'Sem cor, marca ou localização'}
+                            </p>
+                          </div>
+                          <div className="parties">
+                            <div className="party">
+                              <small>Onde comprar</small>
+                              <div className="party-row">
+                                <span className="party-logo">
+                                  {initials(activeSupply.supplier || 'Loja')}
+                                </span>
+                                <strong>{activeSupply.supplier || 'Não informado'}</strong>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                        <div className="tiles">
+                          <div className="tile">
+                            <span>
+                              <small>Estoque atual</small>
+                              <strong>
+                                {qty(activeSupply.currentStock)} {activeSupply.unit}
+                              </strong>
+                            </span>
+                          </div>
+                          <div className="tile">
+                            <span>
+                              <small>Avisar em</small>
+                              <strong>
+                                {qty(activeSupply.minimumStock)} {activeSupply.unit}
+                              </strong>
+                            </span>
+                          </div>
+                          <div className="tile">
+                            <span>
+                              <small>Custo por unidade</small>
+                              <strong>
+                                {brl(activeSupply.costPerUnit)}/{activeSupply.unit}
+                              </strong>
+                            </span>
+                          </div>
+                          <div className="tile">
+                            <span>
+                              <small>Usado em 30 dias</small>
+                              <strong>
+                                {qty(
+                                  activeSupplyUsages
+                                    .filter((usage) => usage.usedAt >= Date.now() - 30 * 86_400_000)
+                                    .reduce((sum, usage) => sum + usage.quantity, 0),
+                                )}{' '}
+                                {activeSupply.unit}
+                              </strong>
+                            </span>
+                          </div>
+                        </div>
+                        <div className="supply-usages">
+                          <h4>Últimos usos</h4>
+                          {activeSupplyUsages.length ? (
+                            <ul>
+                              {activeSupplyUsages.slice(0, 8).map((usage) => (
+                                <li key={usage.id}>
+                                  <span>{dateLabel(usage.usedAt)}</span>
+                                  <strong>
+                                    −{qty(usage.quantity)} {activeSupply.unit}
+                                  </strong>
+                                  <small>{usage.notes || 'Sem observação'}</small>
+                                  <em>{brl(usage.totalCost)}</em>
+                                  <button
+                                    className="round-btn"
+                                    title="Desfazer este uso"
+                                    onClick={() => setPendingDelete({ kind: 'material-usage', usage })}
+                                  >
+                                    <Icon name="close" size={12} />
+                                  </button>
+                                </li>
+                              ))}
+                            </ul>
+                          ) : (
+                            <p className="calc-hint">
+                              Nenhum uso registrado. Use “Registrar uso” quando abrir ou gastar um item,
+                              para o estoque baixar e o aviso de reposição funcionar.
+                            </p>
+                          )}
+                        </div>
+                        <div className="detail-foot">
+                          <div className="foot-values">
+                            <span>
+                              <small>Valor em estoque</small>
+                              <strong>{brl(activeSupply.currentStock * activeSupply.costPerUnit)}</strong>
+                            </span>
+                          </div>
+                          <div className="foot-actions">
+                            <button
+                              className="tiny-btn"
+                              onClick={() => openCreate('material-lot', { material_id: activeSupply.id })}
+                            >
+                              Lançar compra
+                            </button>
+                            <button className="tiny-btn" onClick={() => editSupply(activeSupply)}>
+                              Editar
+                            </button>
+                            <button
+                              className="pay-btn"
+                              disabled={activeSupply.currentStock <= 0}
+                              title={
+                                activeSupply.currentStock <= 0
+                                  ? 'Sem estoque: lance a compra primeiro'
+                                  : undefined
+                              }
+                              onClick={() =>
+                                openCreate('supply-usage', { material_id: activeSupply.id, used_at: today() })
+                              }
+                            >
+                              Registrar uso
+                            </button>
+                            <button
+                              className="round-btn"
+                              title="Excluir insumo"
+                              onClick={() => setPendingDelete({ kind: 'material', material: activeSupply })}
+                            >
+                              <Icon name="trash" size={14} />
+                            </button>
+                          </div>
+                        </div>
+                      </>
+                    ) : (
+                      <div className="empty-detail">
+                        <h3>Nenhum insumo</h3>
+                        <p>
+                          Cadastre primer, tinta spray, verniz, lixa, pincel, cola e outros materiais de
+                          acabamento e montagem. Quando um deles chegar ao mínimo, o ERP avisa aqui e no Painel.
+                        </p>
+                        <button
+                          className="pay-btn"
+                          onClick={() =>
+                            openCreate('supply', supplyFilter === 'all' ? undefined : { supply_group: supplyFilter })
+                          }
+                        >
+                          Novo insumo
+                        </button>
+                      </div>
+                    )}
+                  </section>
+                </div>
+              </>
+            )}
+
+            {inventoryView === 'finished' && (
+              <>
+                <div className="stats">
+                  <Stat
+                    label="Produtos prontos"
+                    value={String(finishedStock.filter((item) => item.onHand > 0).length)}
+                    note={`${qty(finishedStock.reduce((sum, item) => sum + Math.max(item.onHand, 0), 0))} peça(s) em estoque`}
+                    icon="cube"
+                    art
+                  />
+                  <Stat
+                    label="Reservado"
+                    value={qty(finishedStock.reduce((sum, item) => sum + item.reserved, 0))}
+                    note="peças prometidas em orçamentos"
+                    icon="warn"
+                  />
+                  <Stat
+                    label="Valor em estoque"
+                    value={brl(finishedStock.reduce((sum, item) => sum + item.stockValue, 0))}
+                    note="pelo custo médio"
+                    icon="coins"
+                  />
+                  <Stat
+                    label="Valor de venda"
+                    value={brl(
+                      finishedStock.reduce((sum, item) => sum + Math.max(item.onHand, 0) * item.sellPrice, 0),
+                    )}
+                    note="pelo preço do catálogo"
+                    icon="coins"
+                  />
+                </div>
+                <FinishedStockBoard
+                  stock={finishedStock}
+                  moves={finishedStockMoves}
+                  products={products}
+                  printJobs={printJobs}
+                  request={request}
+                  onChanged={loadFinishedStock}
+                  entryOpen={finishedEntryOpen}
+                  setEntryOpen={setFinishedEntryOpen}
+                />
+              </>
+            )}
+
             {inventoryView === 'aggregates' && (
               <>
                 <div className="stats">
@@ -7390,6 +8689,34 @@ function App() {
         />
       )}
 
+      {editingJob && (
+        <JobEditModal
+          job={editingJob}
+          products={products}
+          materials={materials}
+          onClose={() => setEditingJob(null)}
+          onSaved={async (message) => {
+            setNotice(message)
+            setJobLogVersion((value) => value + 1)
+            await loadAll()
+          }}
+        />
+      )}
+
+      {jobStatusChange && (
+        <JobCancelModal
+          job={jobStatusChange.job}
+          mode={jobStatusChange.mode}
+          onClose={() => setJobStatusChange(null)}
+          onDone={async (message) => {
+            setNotice(message)
+            setJobLogVersion((value) => value + 1)
+            if (jobStatusChange.mode === 'cancel') setShowCancelledJobs(true)
+            await loadAll()
+          }}
+        />
+      )}
+
       {failureJob && (
         <QuickFailureModal
           job={failureJob}
@@ -7421,8 +8748,43 @@ function App() {
           invoice={settlingInvoice}
           clientName={clientName(settlingInvoice)}
           accounts={displayedAccounts}
-          onClose={() => setSettlingInvoice(null)}
-          onConfirm={(accountId, date) => confirmSettlement(settlingInvoice, accountId, date)}
+          installment={settlingInstallment}
+          installmentCount={
+            invoiceInstallments.filter((part) => part.invoiceId === settlingInvoice.id).length
+          }
+          onClose={() => {
+            setSettlingInvoice(null)
+            setSettlingInstallment(null)
+          }}
+          balance={
+            settlingInstallment
+              ? Math.max(0, settlingInstallment.amount - receivedOfInstallment(settlingInstallment.id))
+              : Math.max(0, settlingInvoice.total - receivedOf(settlingInvoice.id))
+          }
+          onConfirm={(accountId, date, amount) => confirmSettlement(settlingInvoice, accountId, date, amount)}
+        />
+      )}
+
+      {depositQuote && (
+        <DepositModal
+          quoteNumber={depositQuote.number}
+          total={depositQuote.total}
+          accounts={cashAccounts.filter((account) => account.active)}
+          onClose={() => setDepositQuote(null)}
+          onConfirm={(payload) => receiveDeposit(depositQuote, payload)}
+        />
+      )}
+
+      {planningInvoice && (
+        <InstallmentPlanModal
+          number={planningInvoice.number}
+          total={planningInvoice.total}
+          initial={planFromInstallments(
+            invoiceInstallments.filter((part) => part.invoiceId === planningInvoice.id),
+            planningInvoice.dueDate,
+          )}
+          onClose={() => setPlanningInvoice(null)}
+          onSave={(plan) => saveInstallmentPlan(planningInvoice, plan)}
         />
       )}
 
@@ -7449,6 +8811,7 @@ function App() {
             label: `${material.name} (${material.unit})`,
             unit: material.unit,
             category: material.category,
+            supply: isSupply(material),
           }))}
           filamentOptions={materials
             .filter((material) => material.category !== 'aggregate')
@@ -7466,9 +8829,39 @@ function App() {
               label: `${product.name} · ${brl(product.sellPrice)}`,
             }))}
           products={products}
-          title={modalKey === 'recurring' && editingRecurring ? 'Editar fatura recorrente' : undefined}
+          title={
+            modalKey === 'supply' && editingSupply
+              ? 'Editar insumo'
+              : modalKey === 'recurring' && editingRecurring
+              ? 'Editar fatura recorrente'
+              : modalKey === 'company' && editingCompany
+                ? 'Editar cliente'
+                : undefined
+          }
           initialValues={
-            modalKey === 'recurring' && editingRecurring
+            modalKey === 'supply' && editingSupply
+              ? {
+                  name: editingSupply.name,
+                  supply_group: editingSupply.supplyGroup ?? 'finishing',
+                  color_name: editingSupply.colorName ?? '',
+                  brand: editingSupply.brand ?? '',
+                  spec: editingSupply.spec ?? '',
+                  unit: editingSupply.unit,
+                  current_stock: String(editingSupply.currentStock),
+                  minimum_stock: String(editingSupply.minimumStock),
+                  cost_per_unit: String(editingSupply.costPerUnit),
+                  supplier: editingSupply.supplier ?? '',
+                  location: editingSupply.location ?? '',
+                }
+              : modalKey === 'company' && editingCompany
+              ? {
+                  name: editingCompany.name,
+                  phone: editingCompany.phone ?? '',
+                  email: editingCompany.email ?? '',
+                  address: editingCompany.address ?? '',
+                  description: editingCompany.description ?? '',
+                }
+              : modalKey === 'recurring' && editingRecurring
               ? {
                   name: editingRecurring.name,
                   partner_id: editingRecurring.partnerId,
@@ -7483,10 +8876,43 @@ function App() {
             setModalKey(null)
             setModalInitialValues(undefined)
             setEditingRecurring(null)
+            setEditingCompany(null)
+            setEditingSupply(null)
           }}
-          onCreate={modalKey === 'recurring' && editingRecurring ? updateRecurring : createEntity}
+          onCreate={
+            modalKey === 'supply' && editingSupply
+              ? updateSupply
+              : modalKey === 'recurring' && editingRecurring
+              ? updateRecurring
+              : modalKey === 'company' && editingCompany
+                ? updateCompany
+                : createEntity
+          }
         />
       )}
+
+      {whatsappQuoteId &&
+        (() => {
+          const quote = quotes.find((item) => item.id === whatsappQuoteId)
+          const company = quote?.partnerId
+            ? companies.find((item) => item.id === quote.partnerId)
+            : undefined
+          if (!quote || !company?.phone) return null
+          return (
+            <WhatsAppComposer
+              phone={company.phone}
+              quoteId={quote.id}
+              companyId={company.id}
+              values={{
+                cliente: company.name,
+                orcamento: quote.number,
+                total: brl(quote.total),
+                validade: quote.validUntil ? dateLabel(quote.validUntil) : 'sem data',
+              }}
+              onClose={() => setWhatsappQuoteId(null)}
+            />
+          )
+        })()}
 
       {quoteDraft && (
         <QuoteModal
@@ -7499,6 +8925,7 @@ function App() {
           companyOptions={companies.map((company) => ({ value: company.id, label: company.name }))}
           initialPartnerId={quoteDraft.partnerId ?? quoteDraft.quote?.partnerId ?? ''}
           products={products}
+          finishedStock={finishedStock}
           onClose={() => setQuoteDraft(null)}
           onSave={saveQuote}
         />

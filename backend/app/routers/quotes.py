@@ -14,6 +14,7 @@ from ..stages import CRM_STAGE_KEYS, stage_label
 from ._common import confirmed, error, json_body, new_id, now_ms, num, text
 from ..component_usage import copy_product_components
 from ..filament_usage import material_label
+from .finished_stock import check_quote_reservations, consume_for_invoice
 from .jobs import copy_product_checklist, remove_job
 
 router = APIRouter()
@@ -24,7 +25,8 @@ QUOTE_COLUMNS = (
 )
 
 QUOTE_ITEM_COLUMNS = (
-    "id, quote_id, product_id, description, quantity, unit_price, total, created_at, updated_at"
+    "id, quote_id, product_id, description, quantity, unit_price, total, from_stock, "
+    "created_at, updated_at"
 )
 
 QUOTE_STATUSES = ["draft", "sent", "rejected", "expired", "cancelled"]
@@ -68,6 +70,7 @@ def map_quote_item(row: sqlite3.Row) -> dict:
         "quantity": row["quantity"],
         "unitPrice": row["unit_price"],
         "total": row["total"],
+        "fromStock": float(row["from_stock"] or 0),
         "createdAt": row["created_at"],
         "updatedAt": row["updated_at"],
     }
@@ -95,12 +98,15 @@ def normalize_items(raw: Any) -> list[dict]:
         quantity = num(item.get("quantity", 1), 1.0)
         unit_price = num(item.get("unit_price", 0), 0.0)
         product_id = item.get("product_id") if isinstance(item.get("product_id"), str) else None
+        from_stock = num(item.get("from_stock", 0), 0.0)
         items.append(
             {
                 "product_id": product_id or None,
                 "description": description,
                 "quantity": quantity if quantity and quantity > 0 else 1.0,
                 "unit_price": unit_price if unit_price is not None else 0.0,
+                # Peças atendidas pelo estoque de prontos (sem produção).
+                "from_stock": from_stock if from_stock and from_stock > 0 and product_id else 0.0,
             }
         )
     return items
@@ -110,7 +116,8 @@ def insert_items(conn: sqlite3.Connection, owner: str, quote_id: str, items: lis
     for item in items:
         conn.execute(
             "INSERT INTO quote_items (id, owner_sub, quote_id, product_id, description, quantity, "
-            "unit_price, total, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "unit_price, total, from_stock, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 new_id(),
                 owner,
@@ -120,6 +127,7 @@ def insert_items(conn: sqlite3.Connection, owner: str, quote_id: str, items: lis
                 item["quantity"],
                 item["unit_price"],
                 item["quantity"] * item["unit_price"],
+                item.get("from_stock") or 0.0,
                 now,
                 now,
             ),
@@ -133,7 +141,9 @@ def open_production_card(
 
     Cada item vira um card em "Pendentes" com o próprio produto, filamento,
     gramas (peso × peças), tempo (horas × peças, em minutos), ficha de
-    agregados (× peças) e checklist. Assim cada peça tem máquina, tempo e falha
+    agregados (× peças) e checklist. Peças atendidas pelo estoque de prontos
+    (`from_stock`) não vão para a produção: o card leva só o restante, e o item
+    todo atendido pelo estoque não abre card. Assim cada peça tem máquina, tempo e falha
     próprios e concluir baixa exatamente o que foi vendido. Se o negócio voltar
     para uma fase anterior, os cards saem da produção (veja
     `production_jobs_to_remove`); ao voltar para "Produzindo", nascem de novo.
@@ -145,7 +155,7 @@ def open_production_card(
     if existing is not None:
         return
     items = conn.execute(
-        "SELECT description, quantity, unit_price, total, product_id FROM quote_items "
+        "SELECT description, quantity, unit_price, total, product_id, from_stock FROM quote_items "
         "WHERE owner_sub = ? AND quote_id = ? ORDER BY created_at ASC",
         (owner, quote["id"]),
     ).fetchall()
@@ -160,15 +170,29 @@ def open_production_card(
     if not items:
         # Orçamento sem itens (rascunho): um card vazio, como antes.
         items = [None]
+    else:
+        items = [
+            item
+            for item in items
+            if float(item["quantity"] or 0) - float(item["from_stock"] or 0) > 1e-9
+            or float(item["quantity"] or 0) <= 0
+        ]
+        if not items:
+            # Tudo sai do estoque de prontos: nada a produzir.
+            return
     for item in items:
-        pieces = float(item["quantity"] or 0) if item is not None else 0.0
+        ordered = float(item["quantity"] or 0) if item is not None else 0.0
+        stocked = float(item["from_stock"] or 0) if item is not None else 0.0
+        pieces = ordered - stocked if ordered > 0 else 0.0
         pieces = pieces if pieces > 0 else 1.0
         description = (
             f"{item['description']} ×{pieces:g}"[:400] if item is not None else None
         )
         name = base_name if len(items) == 1 or item is None else f"{base_name} · {item['description']}"
         sell_price = (
-            float(item["total"] or 0) if item is not None else float(quote["total"] or 0)
+            float(item["total"] or 0) * (pieces / ordered if ordered > 0 else 1.0)
+            if item is not None
+            else float(quote["total"] or 0)
         )
         product_id = item["product_id"] if item is not None else None
         product = None
@@ -190,8 +214,9 @@ def open_production_card(
             "INSERT INTO print_jobs (id, owner_sub, name, description, status, stage, priority, "
             "material, material_id, filament_used, print_time, volume_used, final_weight, "
             "sell_price, cost_price, customer_name, company_id, product_id, quote_id, "
-            "started_at, completed_at, created_at, updated_at) VALUES (?, ?, ?, ?, 'pending', "
-            "'pending', 'normal', ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)",
+            "started_at, completed_at, created_at, updated_at, quantity) VALUES (?, ?, ?, ?, "
+            "'pending', 'pending', 'normal', ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, "
+            "?)",
             (
                 job_id,
                 owner,
@@ -209,6 +234,7 @@ def open_production_card(
                 quote["id"],
                 now,
                 now,
+                pieces,
             ),
         )
         if product_id:
@@ -337,6 +363,9 @@ async def create_quote(
     # entram depois. Qualquer outro status exige pelo menos um item.
     if not items and status != "draft":
         return error("Adicione pelo menos um item ao orçamento.")
+    problem = check_quote_reservations(conn, owner, None, items)
+    if problem:
+        return error(problem)
     subtotal = sum(item["quantity"] * item["unit_price"] for item in items)
     now = now_ms()
     number = str(body.get("number") or "").strip().upper()[:40]
@@ -483,6 +512,9 @@ async def update_quote(
         next_status = body.get("status") or quote["status"]
         if not items and next_status != "draft":
             return error("Adicione pelo menos um item ao orçamento.")
+        problem = check_quote_reservations(conn, owner, quote_id, items)
+        if problem:
+            return error(problem)
         subtotal = sum(item["quantity"] * item["unit_price"] for item in items)
         conn.execute("DELETE FROM quote_items WHERE quote_id = ? AND owner_sub = ?", (quote_id, owner))
         insert_items(conn, owner, quote_id, items, now)
@@ -526,7 +558,14 @@ async def update_quote(
     if row["crm_stage"] == "producing" and quote["crm_stage"] != "producing":
         open_production_card(conn, owner, row, now)
     for job in jobs_to_remove:
-        remove_job(conn, owner, job["id"], now)
+        remove_job(
+            conn,
+            owner,
+            job["id"],
+            now,
+            "CRM",
+            f"Orçamento {row['number']} saiu de Produzindo",
+        )
     return {"quote": map_quote(row), "removedJobs": [job["id"] for job in jobs_to_remove]}
 
 
@@ -618,13 +657,14 @@ async def delete_quote(
     return {"ok": True}
 
 
-@router.post("/api/quotes/{quote_id}/convert")
-def convert_quote(
-    quote_id: str,
-    conn: sqlite3.Connection = Depends(db_dep),
-    user: dict = Depends(current_user),
-):
-    owner = user["sub"]
+def invoice_from_quote(
+    conn: sqlite3.Connection, owner: str, quote_id: str, *, finalize: bool, status: str = "draft"
+) -> dict | JSONResponse:
+    """Cria a fatura do orçamento (itens copiados).
+
+    finalize=True é o "Faturar" (o card vai para Finalizado). O sinal cria a fatura
+    sem mexer na fase do CRM: faturar não fecha o pedido.
+    """
     quote = conn.execute(
         "SELECT id, number, company_id, status, subtotal, total, converted_invoice_id "
         "FROM quotes WHERE id = ? AND owner_sub = ?",
@@ -656,17 +696,22 @@ def convert_quote(
         if suffix > 99:
             break
     invoice_id = new_id()
+    # Itens atendidos pelo estoque de prontos: a reserva vira baixa agora.
+    problem = consume_for_invoice(conn, owner, quote_id, invoice_id, now)
+    if problem is not None:
+        return problem
     subtotal = sum(float(item["total"] or 0) for item in items)
     conn.execute(
         "INSERT INTO invoices (id, number, company_id, subtotal, tax_rate, total, status, "
         "issue_date, due_date, paid_date, owner_sub, created_at, updated_at) "
-        "VALUES (?, ?, ?, ?, 0, ?, 'draft', ?, NULL, NULL, ?, ?, ?)",
+        "VALUES (?, ?, ?, ?, 0, ?, ?, ?, NULL, NULL, ?, ?, ?)",
         (
             invoice_id,
             number,
             quote["company_id"],
             subtotal,
             subtotal,
+            status,
             now,
             owner,
             now,
@@ -689,9 +734,93 @@ def convert_quote(
                 now,
             ),
         )
-    conn.execute(
-        "UPDATE quotes SET converted_invoice_id = ?, crm_stage = 'billed', updated_at = ? "
-        "WHERE id = ? AND owner_sub = ?",
-        (invoice_id, now, quote_id, owner),
+    if finalize:
+        conn.execute(
+            "UPDATE quotes SET converted_invoice_id = ?, crm_stage = 'billed', updated_at = ? "
+            "WHERE id = ? AND owner_sub = ?",
+            (invoice_id, now, quote_id, owner),
+        )
+    else:
+        conn.execute(
+            "UPDATE quotes SET converted_invoice_id = ?, updated_at = ? WHERE id = ? AND owner_sub = ?",
+            (invoice_id, now, quote_id, owner),
+        )
+    return {"invoice_id": invoice_id, "number": number, "total": subtotal, "issue_date": now}
+
+
+@router.post("/api/quotes/{quote_id}/convert")
+def convert_quote(
+    quote_id: str,
+    conn: sqlite3.Connection = Depends(db_dep),
+    user: dict = Depends(current_user),
+):
+    result = invoice_from_quote(conn, user["sub"], quote_id, finalize=True)
+    if isinstance(result, JSONResponse):
+        return result
+    return JSONResponse(
+        {"ok": True, "invoice_id": result["invoice_id"], "number": result["number"]}, status_code=201
     )
-    return JSONResponse({"ok": True, "invoice_id": invoice_id, "number": number}, status_code=201)
+
+
+@router.post("/api/quotes/{quote_id}/deposit")
+async def quote_deposit(
+    quote_id: str,
+    request: Request,
+    conn: sqlite3.Connection = Depends(db_dep),
+    user: dict = Depends(current_user),
+):
+    """Sinal do orçamento aprovado: cria a fatura parcelada (entrada = sinal) e já
+    recebe a entrada no caixa. A fase do CRM não muda.
+
+    body: {amount, cash_account_id, date, rest_count (padrão 1), interval_days (padrão 30)}
+    """
+    from .invoices import PlanError, _write_schedule, build_schedule, settle
+
+    body: Any = await json_body(request)
+    if not isinstance(body, dict):
+        return error("Dados inválidos.")
+    owner = user["sub"]
+    amount = num(body.get("amount"), None)
+    if amount is None or amount <= 0:
+        return error("Informe o valor do sinal.")
+    account_id = body.get("cash_account_id")
+    if not account_id or conn.execute(
+        "SELECT 1 FROM cash_accounts WHERE id = ? AND owner_sub = ?", (account_id, owner)
+    ).fetchone() is None:
+        return error("Selecione o caixa que recebeu o sinal.")
+    date = num(body.get("date"), None)
+    when = int(date) if date is not None else now_ms()
+    rest_count = num(body.get("rest_count"), 1)
+    if rest_count is None or rest_count != int(rest_count) or rest_count < 1:
+        return error("O restante precisa de pelo menos 1 parcela.")
+    created = invoice_from_quote(conn, owner, quote_id, finalize=False, status="unpaid")
+    if isinstance(created, JSONResponse):
+        return created
+    try:
+        schedule = build_schedule(
+            created["total"],
+            {
+                "count": (rest_count or 0) + 1,
+                "down_payment": amount,
+                "interval_days": body.get("interval_days") or 30,
+                "first_due_date": when,
+            },
+            when,
+        )
+    except PlanError as problem:
+        conn.rollback()
+        return error(str(problem))
+    _write_schedule(conn, owner, created["invoice_id"], schedule, now_ms())
+    result = settle(conn, owner, created["invoice_id"], account_id, when=when)
+    if isinstance(result, JSONResponse):
+        conn.rollback()
+        return result
+    return JSONResponse(
+        {
+            "ok": True,
+            "invoice_id": created["invoice_id"],
+            "number": created["number"],
+            "movement_id": result["movement_id"],
+        },
+        status_code=201,
+    )

@@ -17,6 +17,15 @@ router = APIRouter()
 
 HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
+# Grupos de insumo de um item agregado. Sem grupo = componente do produto
+# (argola, ímã, switch); com grupo = material de acabamento/montagem/embalagem.
+SUPPLY_GROUPS = {"finishing", "assembly", "packaging"}
+
+
+def supply_group(value: Any) -> str | None:
+    group = (text(value) or "").lower()
+    return group if group in SUPPLY_GROUPS else None
+
 
 def map_customer(row: sqlite3.Row) -> dict:
     return {
@@ -106,6 +115,8 @@ def map_material(row: sqlite3.Row) -> dict:
         "supplier": row["supplier"],
         "reorderPoint": row["reorder_point"],
         "location": row["location"],
+        "supplyGroup": row["supply_group"],
+        "spec": row["spec"],
         "createdAt": row["created_at"],
         "updatedAt": row["updated_at"],
     }
@@ -286,8 +297,8 @@ def list_materials(
     query = (
         "SELECT id, name, category, unit, current_stock, minimum_stock, maximum_stock, "
         "cost_per_unit, brand, filament_type, finish, color_name, color_hex, spool_weight_g, "
-        "spool_price, supplier, reorder_point, location, created_at, updated_at "
-        "FROM materials WHERE owner_sub = ?"
+        "spool_price, supplier, reorder_point, location, supply_group, spec, created_at, "
+        "updated_at FROM materials WHERE owner_sub = ?"
     )
     params: list[Any] = [user["sub"]]
     if filament_type:
@@ -350,22 +361,26 @@ async def create_material(
         "cost_per_unit": (
             derived_cost if derived_cost is not None else num(body.get("cost_per_unit"), 0.0)
         ),
-        "brand": text(body.get("brand")) if is_filament else None,
+        # Marca e cor também servem ao insumo (ex.: tinta spray Colorgin preta).
+        "brand": text(body.get("brand")),
         "filament_type": filament_type,
         "finish": ((text(body.get("finish")) or "").lower() or None) if is_filament else None,
-        "color_name": text(body.get("color_name")) if is_filament else None,
+        "color_name": text(body.get("color_name")),
         "color_hex": color_hex,
         "spool_weight_g": spool_weight_g,
         "spool_price": spool_price,
         "supplier": text(body.get("supplier")),
         "reorder_point": num(body.get("reorder_point"), 0.0),
         "location": text(body.get("location")),
+        "supply_group": None if is_filament else supply_group(body.get("supply_group")),
+        "spec": None if is_filament else text(body.get("spec")),
     }
     conn.execute(
         "INSERT INTO materials (id, owner_sub, name, category, unit, current_stock, "
         "minimum_stock, maximum_stock, cost_per_unit, brand, filament_type, finish, color_name, "
-        "color_hex, spool_weight_g, spool_price, supplier, reorder_point, location, created_at, "
-        "updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "color_hex, spool_weight_g, spool_price, supplier, reorder_point, location, supply_group, "
+        "spec, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             material_id,
             user["sub"],
@@ -386,6 +401,8 @@ async def create_material(
             material["supplier"],
             material["reorder_point"],
             material["location"],
+            material["supply_group"],
+            material["spec"],
             now,
             now,
         ),
@@ -411,6 +428,8 @@ async def create_material(
                 "supplier": material["supplier"],
                 "reorderPoint": material["reorder_point"],
                 "location": material["location"],
+                "supplyGroup": material["supply_group"],
+                "spec": material["spec"],
                 "createdAt": now,
                 "updatedAt": now,
             }
@@ -433,7 +452,8 @@ async def update_material(
     existing = conn.execute(
         "SELECT name, category, unit, current_stock, minimum_stock, maximum_stock, cost_per_unit, "
         "brand, filament_type, finish, color_name, color_hex, spool_weight_g, spool_price, "
-        "supplier, reorder_point, location FROM materials WHERE id = ? AND owner_sub = ?",
+        "supplier, reorder_point, location, supply_group, spec FROM materials "
+        "WHERE id = ? AND owner_sub = ?",
         (material_id, owner),
     ).fetchone()
     if existing is None:
@@ -476,8 +496,8 @@ async def update_material(
         "UPDATE materials SET name = ?, category = ?, unit = ?, current_stock = ?, "
         "minimum_stock = ?, maximum_stock = ?, cost_per_unit = ?, brand = ?, filament_type = ?, "
         "finish = ?, color_name = ?, color_hex = ?, spool_weight_g = ?, spool_price = ?, "
-        "supplier = ?, reorder_point = ?, location = ?, updated_at = ? "
-        "WHERE id = ? AND owner_sub = ?",
+        "supplier = ?, reorder_point = ?, location = ?, supply_group = ?, spec = ?, "
+        "updated_at = ? WHERE id = ? AND owner_sub = ?",
         (
             text(body.get("name")) or existing["name"],
             category,
@@ -490,16 +510,18 @@ async def update_material(
                 if derived_cost is not None
                 else number("cost_per_unit", "cost_per_unit", 0.0)
             ),
-            text(kept("brand", "brand")) if is_filament else None,
+            text(kept("brand", "brand")),
             filament_type.upper() if filament_type else None,
             ((text(kept("finish", "finish")) or "").lower() or None) if is_filament else None,
-            text(kept("color_name", "color_name")) if is_filament else None,
+            text(kept("color_name", "color_name")),
             color_hex,
             spool_weight_g,
             spool_price,
             text(kept("supplier", "supplier")),
             number("reorder_point", "reorder_point", 0.0),
             text(kept("location", "location")),
+            None if is_filament else supply_group(kept("supply_group", "supply_group")),
+            None if is_filament else text(kept("spec", "spec")),
             now_ms(),
             material_id,
             owner,
@@ -526,6 +548,9 @@ def delete_material(
             "Remova o vínculo antes de excluí-lo.",
             409,
         )
+    conn.execute(
+        "DELETE FROM material_usages WHERE material_id = ? AND owner_sub = ?", (material_id, owner)
+    )
     conn.execute("DELETE FROM materials WHERE id = ? AND owner_sub = ?", (material_id, owner))
     return {"ok": True}
 

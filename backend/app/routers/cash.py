@@ -392,6 +392,69 @@ async def delete_movement(
     return {"ok": True}
 
 
+MAX_BULK_DELETE = 500
+
+
+@router.post("/api/cash-movements/bulk-delete")
+async def bulk_delete_movements(
+    request: Request,
+    conn: sqlite3.Connection = Depends(db_dep),
+    user: dict = Depends(current_user),
+):
+    """Exclui vários lançamentos de uma vez (seleção com Ctrl/Shift no Fluxo).
+
+    Mesmas regras da exclusão individual, e tudo ou nada: se algum lançamento
+    for baixa de fatura ou pagamento/estorno de conta a pagar, nada é apagado.
+    """
+    body: Any = await json_body(request)
+    if not isinstance(body, dict):
+        return _error("Dados inválidos.")
+    confirmation = body.get("confirmation")
+    if not isinstance(confirmation, str) or confirmation.strip().lower() != "apagar":
+        return _error('Digite "apagar" para confirmar a exclusão.')
+    raw_ids = body.get("ids")
+    if not isinstance(raw_ids, list) or not raw_ids:
+        return _error("Selecione ao menos um lançamento.")
+    ids = list(dict.fromkeys(item for item in raw_ids if isinstance(item, str) and item))
+    if not ids or len(ids) > MAX_BULK_DELETE:
+        return _error(f"Selecione de 1 a {MAX_BULK_DELETE} lançamentos.")
+    owner = user["sub"]
+    marks = ",".join("?" for _ in ids)
+    found = {
+        row["id"]
+        for row in conn.execute(
+            f"SELECT id FROM cash_movements WHERE owner_sub = ? AND id IN ({marks})",
+            (owner, *ids),
+        )
+    }
+    if len(found) != len(ids):
+        return _error("Algum lançamento selecionado não existe mais. Atualize a tela.", 404)
+    settled = conn.execute(
+        f"SELECT COUNT(DISTINCT cash_movement_id) AS total FROM invoice_settlements "
+        f"WHERE owner_sub = ? AND cash_movement_id IN ({marks})",
+        (owner, *ids),
+    ).fetchone()["total"]
+    if settled:
+        return _error(
+            f"{settled} lançamento(s) são baixa de fatura. Use o estorno da baixa.", 409
+        )
+    locked = conn.execute(
+        f"SELECT COUNT(*) AS total FROM payables WHERE owner_sub = ? AND "
+        f"(cash_movement_id IN ({marks}) OR refund_movement_id IN ({marks}))",
+        (owner, *ids, *ids),
+    ).fetchone()["total"]
+    if locked:
+        return _error(
+            f"{locked} lançamento(s) são pagamento (ou estorno) de conta a pagar. "
+            "Use o estorno na aba A pagar.",
+            409,
+        )
+    removed = conn.execute(
+        f"DELETE FROM cash_movements WHERE owner_sub = ? AND id IN ({marks})", (owner, *ids)
+    ).rowcount
+    return {"ok": True, "removed": removed}
+
+
 # ------------------------------------------------------------------- CSV
 
 

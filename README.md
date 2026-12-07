@@ -9,8 +9,8 @@ API em `/api/*` e a interface React já compilada em `dist/client`.
 - `run.py` — sobe o sistema (backend + interface buildada).
 - `scripts/` — instalação, inicialização em segundo plano e backup.
 
-O backend em `src/worker/` é a versão alternativa para Cloudflare e **não** é
-usado na execução local.
+A versão alternativa para Cloudflare (`src/worker/`) foi removida em 06/12/2026;
+o ERP roda só localmente.
 
 ---
 
@@ -46,7 +46,7 @@ na porta definida em `app.config.json`.
 Comandos úteis:
 
 ```sh
-npm run typecheck     # TypeScript (interface e Worker)
+npm run typecheck     # TypeScript (interface)
 npm run build         # build de produção em dist/client
 npm start             # sobe o sistema completo (backend + build)
 python run.py --reload

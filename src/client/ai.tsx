@@ -39,6 +39,13 @@ const PRESETS: {
     baseUrl: 'https://openrouter.ai/api/v1',
     model: 'openai/gpt-4o-mini',
   },
+  {
+    id: 'google',
+    label: 'Google Gemini',
+    hint: 'Cloud',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    model: 'gemini-3.8-flash',
+  },
   { id: 'custom', label: 'Personalizado', hint: 'Compatível com OpenAI', baseUrl: '', model: '' },
 ]
 

@@ -37,9 +37,17 @@ def map_company(row: sqlite3.Row) -> dict:
         "id": row["id"],
         "name": row["name"],
         "description": row["description"],
+        "phone": row["phone"],
+        "email": row["email"],
+        "address": row["address"],
         "createdAt": row["created_at"],
         "updatedAt": row["updated_at"],
     }
+
+
+def _company_contact(body: Any) -> tuple[str | None, str | None, str | None]:
+    """Telefone, e-mail e endereço do cliente (todos opcionais)."""
+    return _text(body.get("phone")), _text(body.get("email")), _text(body.get("address"))
 
 
 def map_supplier(row: sqlite3.Row) -> dict:
@@ -90,7 +98,7 @@ def map_deal(row: sqlite3.Row) -> dict:
 @router.get("/api/companies")
 def list_companies(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)):
     rows = conn.execute(
-        "SELECT id, name, description, created_at, updated_at FROM companies "
+        "SELECT id, name, description, phone, email, address, created_at, updated_at FROM companies "
         "WHERE owner_sub = ? ORDER BY created_at DESC, id DESC",
         (user["sub"],),
     ).fetchall()
@@ -110,10 +118,11 @@ async def create_company(
     now = _now()
     company_id = str(uuid.uuid4())
     description = _text(body.get("description"))
+    phone, email, address = _company_contact(body)
     conn.execute(
-        "INSERT INTO companies (id, owner_sub, name, description, created_at, updated_at) "
-        "VALUES (?, ?, ?, ?, ?, ?)",
-        (company_id, user["sub"], name.strip(), description, now, now),
+        "INSERT INTO companies (id, owner_sub, name, description, phone, email, address, "
+        "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (company_id, user["sub"], name.strip(), description, phone, email, address, now, now),
     )
     return JSONResponse(
         {
@@ -121,6 +130,9 @@ async def create_company(
                 "id": company_id,
                 "name": name.strip(),
                 "description": description,
+                "phone": phone,
+                "email": email,
+                "address": address,
                 "createdAt": now,
                 "updatedAt": now,
             }
@@ -140,10 +152,20 @@ async def update_company(
     name = body.get("name") if isinstance(body, dict) else None
     if not isinstance(name, str) or not name.strip():
         return _error("Company name is required.")
+    phone, email, address = _company_contact(body)
     conn.execute(
-        "UPDATE companies SET name = ?, description = ?, updated_at = ? "
-        "WHERE id = ? AND owner_sub = ?",
-        (name.strip(), _text(body.get("description")), _now(), company_id, user["sub"]),
+        "UPDATE companies SET name = ?, description = ?, phone = ?, email = ?, address = ?, "
+        "updated_at = ? WHERE id = ? AND owner_sub = ?",
+        (
+            name.strip(),
+            _text(body.get("description")),
+            phone,
+            email,
+            address,
+            _now(),
+            company_id,
+            user["sub"],
+        ),
     )
     return {"ok": True}
 

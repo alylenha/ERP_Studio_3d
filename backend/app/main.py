@@ -15,6 +15,7 @@ import binascii
 import logging
 import os
 import secrets
+import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -26,15 +27,20 @@ from fastapi.staticfiles import StaticFiles
 
 from .auth import current_user
 from .db import get_db
+from . import mercadolivre as ml_core
 from .secret_box import encrypt_legacy_ai_keys
 from .routers import (
     ai,
+    alerts,
+    bank_imports,
     cash,
     crm,
     extras,
     inventory,
     invoices,
+    job_changes,
     jobs,
+    mercadolivre,
     payables,
     photos,
     pricing,
@@ -42,6 +48,9 @@ from .routers import (
     quality,
     quotes,
     recurring,
+    supplies,
+    finished_stock,
+    whatsapp,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -72,7 +81,15 @@ async def lifespan(_: FastAPI):
         logger.info("Banco SQLite pronto.")
     except Exception:  # noqa: BLE001 - o erro real aparece no log, não derruba a API
         logger.exception("Falha ao inicializar o banco de dados.")
+    # Consulta periódica do Mercado Livre e avisos do ntfy. Desligável com
+    # ML_SCHEDULER=0 (os testes não ligam o agendador).
+    scheduler = None
+    if os.environ.get("ML_SCHEDULER", "1") != "0" and "pytest" not in sys.modules:
+        scheduler = ml_core.Scheduler(get_db)
+        scheduler.start()
     yield
+    if scheduler is not None:
+        scheduler.stop()
 
 
 app = FastAPI(
@@ -262,10 +279,14 @@ def session():
 
 app.include_router(crm.router)
 app.include_router(cash.router)
+app.include_router(bank_imports.router)
 app.include_router(invoices.router)
 app.include_router(extras.router)
 app.include_router(jobs.router)
+app.include_router(job_changes.router)
 app.include_router(inventory.router)
+app.include_router(supplies.router)
+app.include_router(finished_stock.router)
 app.include_router(payables.router)
 app.include_router(products.router)
 app.include_router(pricing.router)
@@ -274,6 +295,9 @@ app.include_router(recurring.router)
 app.include_router(quality.router)
 app.include_router(photos.router)
 app.include_router(ai.router)
+app.include_router(alerts.router)
+app.include_router(whatsapp.router)
+app.include_router(mercadolivre.router)
 
 
 @app.api_route(

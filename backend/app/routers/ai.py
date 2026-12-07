@@ -20,7 +20,10 @@ from ._common import error, json_body, now_ms
 
 router = APIRouter()
 
-PRESETS = ["ollama", "lmstudio", "openai", "groq", "openrouter", "custom"]
+PRESETS = ["ollama", "lmstudio", "openai", "groq", "openrouter", "google", "custom"]
+
+# Google Gemini pela API compatível com OpenAI.
+GOOGLE_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
 
 DEFAULT_SETTINGS = {
     "preset": "ollama",
@@ -28,13 +31,17 @@ DEFAULT_SETTINGS = {
     "baseUrl": "http://localhost:11434/v1",
     "model": "llama3.1",
     "apiKey": None,
+    "alertsAi": False,
 }
 
 PAID_STATUS = ["paid", "paga", "pago"]
 DRAFT_STATUS = ["draft", "rascunho"]
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "0.0.0.0", "[::1]", "::1", "host.docker.internal"}
 MONTH_PATTERN = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
-SETTINGS_SQL = "SELECT preset, transport, base_url, model, api_key FROM ai_settings WHERE owner_sub = ?"
+SETTINGS_SQL = (
+    "SELECT preset, transport, base_url, model, api_key, alerts_ai FROM ai_settings "
+    "WHERE owner_sub = ?"
+)
 
 
 class AiError(Exception):
@@ -515,13 +522,19 @@ def _network_error(settings: dict, reason: str) -> str:
 
 
 def _payload(settings: dict, messages: list[dict], stream: bool) -> dict:
-    return {
+    payload = {
         "model": settings["model"],
         "messages": messages,
         "temperature": 0.2,
         "max_tokens": 1000,
         "stream": stream,
     }
+    if settings.get("preset") == "google":
+        # No Gemini o raciocínio conta dentro de max_tokens: pensa pouco e
+        # deixa folga para a resposta não sair cortada.
+        payload["max_tokens"] = 4000
+        payload["reasoning_effort"] = "low"
+    return payload
 
 
 def _headers(settings: dict) -> dict[str, str]:
@@ -713,6 +726,7 @@ def read_settings(conn: sqlite3.Connection, owner: str) -> dict | None:
         "baseUrl": str(row["base_url"] or DEFAULT_SETTINGS["baseUrl"]),
         "model": str(row["model"] or DEFAULT_SETTINGS["model"]),
         "apiKey": decrypt(str(row["api_key"])) if row["api_key"] else None,
+        "alertsAi": bool(row["alerts_ai"]),
     }
 
 
@@ -724,6 +738,7 @@ def public_settings(settings: dict, configured: bool) -> dict:
         "model": settings["model"],
         "hasKey": bool(settings["apiKey"]),
         "configured": configured,
+        "alertsAi": bool(settings.get("alertsAi")),
     }
 
 
@@ -780,13 +795,19 @@ async def put_settings(
         api_key = body["apiKey"].strip()[:500]
     elif body.get("clearKey") is True:
         api_key = None
+    # Análise de alertas por IA: desligada até o usuário ligar. Sem o campo no
+    # corpo, mantém o que já estava salvo.
+    alerts_ai = bool(existing["alertsAi"]) if existing else False
+    if isinstance(body.get("alertsAi"), bool):
+        alerts_ai = body["alertsAi"]
     conn.execute(
         "INSERT INTO ai_settings (owner_sub, preset, transport, base_url, model, api_key, "
-        "updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) "
+        "alerts_ai, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
         "ON CONFLICT(owner_sub) DO UPDATE SET preset = excluded.preset, "
         "transport = excluded.transport, base_url = excluded.base_url, "
-        "model = excluded.model, api_key = excluded.api_key, updated_at = excluded.updated_at",
-        (owner, preset, transport, base_url, model, encrypt(api_key), now_ms()),
+        "model = excluded.model, api_key = excluded.api_key, alerts_ai = excluded.alerts_ai, "
+        "updated_at = excluded.updated_at",
+        (owner, preset, transport, base_url, model, encrypt(api_key), int(alerts_ai), now_ms()),
     )
     settings = read_settings(conn, owner)
     return {"settings": public_settings(settings or DEFAULT_SETTINGS, True)}

@@ -33,12 +33,27 @@ const SUN =
   'M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10Zm-1-5h2v3h-2V2Zm0 17h2v3h-2v-3ZM2 11h3v2H2v-2Zm17 0h3v2h-3v-2ZM4.22 5.64l1.42-1.42 2.12 2.12-1.42 1.42-2.12-2.12Zm12.02 12.02 1.42-1.42 2.12 2.12-1.42 1.42-2.12-2.12ZM4.22 18.36l2.12-2.12 1.42 1.42-2.12 2.12-1.42-1.42ZM16.24 6.34l2.12-2.12 1.42 1.42-2.12 2.12-1.42-1.42Z'
 const MOON = 'M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z'
 
-export function ThemeToggle() {
+// Tema atual, sincronizado entre todos os controles (atalho do topo e tela
+// de Configurações): qualquer troca no atributo data-theme do <html> é
+// refletida em quem usa este hook.
+export function useTheme(): [Theme, (theme: Theme) => void] {
   const [theme, setTheme] = useState<Theme>(readTheme)
 
   useEffect(() => {
-    applyTheme(theme)
+    const observer = new MutationObserver(() => setTheme(readTheme()))
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
+    return () => observer.disconnect()
+  }, [])
+
+  useEffect(() => {
+    if (document.documentElement.dataset.theme !== theme) applyTheme(theme)
   }, [theme])
+
+  return [theme, setTheme]
+}
+
+export function ThemeToggle() {
+  const [theme, setTheme] = useTheme()
 
   const next: Theme = theme === 'dark' ? 'light' : 'dark'
   const label = next === 'light' ? 'Usar tema claro' : 'Usar tema escuro'

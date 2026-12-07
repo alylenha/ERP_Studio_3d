@@ -8,6 +8,7 @@ trazer os dados existentes via dump SQL.
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -202,7 +203,92 @@ MIGRATIONS = [
         "ALTER TABLE production_logs ADD COLUMN nonconformance_id TEXT",
         [],
     ),
+    (
+        # Extrato bancário importado: chave estável da linha (evita duplicar)
+        # e a importação de origem (para desfazer).
+        "cash_movements",
+        "import_key",
+        "ALTER TABLE cash_movements ADD COLUMN import_key TEXT",
+        [],
+    ),
+    (
+        "cash_movements",
+        "import_batch_id",
+        "ALTER TABLE cash_movements ADD COLUMN import_batch_id TEXT",
+        [],
+    ),
+    # Baixa de fatura parcelada: qual parcela a baixa quitou.
+    (
+        "invoice_settlements",
+        "installment_id",
+        "ALTER TABLE invoice_settlements ADD COLUMN installment_id TEXT",
+        [],
+    ),
+    # Insumos de acabamento/montagem/embalagem: grupo do item agregado e
+    # especificação livre (grão da lixa, volume do spray, número do pincel).
+    ("materials", "supply_group", "ALTER TABLE materials ADD COLUMN supply_group TEXT", []),
+    ("materials", "spec", "ALTER TABLE materials ADD COLUMN spec TEXT", []),
+    # Contato do cliente no CRM (telefone para o atalho do WhatsApp).
+    ("companies", "phone", "ALTER TABLE companies ADD COLUMN phone TEXT", []),
+    ("companies", "email", "ALTER TABLE companies ADD COLUMN email TEXT", []),
+    ("companies", "address", "ALTER TABLE companies ADD COLUMN address TEXT", []),
+    # WhatsApp pelo OpenWA local (gateway não oficial): endereço, sessão e chave cifrada.
+    ("whatsapp_settings", "openwa_url", "ALTER TABLE whatsapp_settings ADD COLUMN openwa_url TEXT", []),
+    (
+        "whatsapp_settings",
+        "openwa_session_id",
+        "ALTER TABLE whatsapp_settings ADD COLUMN openwa_session_id TEXT",
+        [],
+    ),
+    ("whatsapp_settings", "openwa_api_key", "ALTER TABLE whatsapp_settings ADD COLUMN openwa_api_key TEXT", []),
+    # Edição e cancelamento rastreáveis do job: peças do job e dados do cancelamento.
+    # A quantidade dos jobs antigos sai do "×N" da descrição (backfill_job_quantity).
+    ("print_jobs", "quantity", "ALTER TABLE print_jobs ADD COLUMN quantity REAL NOT NULL DEFAULT 1", []),
+    ("print_jobs", "cancelled_at", "ALTER TABLE print_jobs ADD COLUMN cancelled_at INTEGER", []),
+    ("print_jobs", "cancel_reason", "ALTER TABLE print_jobs ADD COLUMN cancel_reason TEXT", []),
+    # Estoque de prontos: quantas peças do item saem do estoque (sem produção).
+    (
+        "quote_items",
+        "from_stock",
+        "ALTER TABLE quote_items ADD COLUMN from_stock REAL NOT NULL DEFAULT 0",
+        [],
+    ),
+    # Mercado Livre: de qual pedido/anúncio o job veio (vínculo feito depois aplica a ficha).
+    ("print_jobs", "ml_order_id", "ALTER TABLE print_jobs ADD COLUMN ml_order_id TEXT", []),
+    ("print_jobs", "ml_item_id", "ALTER TABLE print_jobs ADD COLUMN ml_item_id TEXT", []),
+    ("print_jobs", "ml_variation_id", "ALTER TABLE print_jobs ADD COLUMN ml_variation_id TEXT", []),
+    # Opt-in da análise de alertas por IA (envia a lista de alertas ao provedor).
+    (
+        "ai_settings",
+        "alerts_ai",
+        "ALTER TABLE ai_settings ADD COLUMN alerts_ai INTEGER NOT NULL DEFAULT 0",
+        [],
+    ),
 ]
+
+
+_PIECES_SUFFIX = re.compile(r"×\s*(\d+(?:[.,]\d+)?)\s*$")
+
+
+def pieces_from_description(description: str | None) -> float | None:
+    """Jobs do orçamento guardam as peças no fim da descrição ("Chaveiro ×3")."""
+    if not description:
+        return None
+    match = _PIECES_SUFFIX.search(description)
+    if not match:
+        return None
+    value = float(match.group(1).replace(",", "."))
+    return value if value > 0 else None
+
+
+def backfill_job_quantity(conn: sqlite3.Connection) -> None:
+    rows = conn.execute(
+        "SELECT id, description FROM print_jobs WHERE description LIKE '%×%'"
+    ).fetchall()
+    for row in rows:
+        pieces = pieces_from_description(row["description"])
+        if pieces:
+            conn.execute("UPDATE print_jobs SET quantity = ? WHERE id = ?", (pieces, row["id"]))
 
 
 def db_path() -> Path:
@@ -227,10 +313,15 @@ def _ensure_schema(conn: sqlite3.Connection, key: str) -> None:
                 conn.execute(sql)
                 for statement in after:
                     conn.execute(statement)
+                if (table, column) == ("print_jobs", "quantity"):
+                    backfill_job_quantity(conn)
         # Índice criado aqui, e não no schema.sql: em bancos antigos a coluna só
         # existe depois das migrações acima.
         conn.execute(
             "CREATE INDEX IF NOT EXISTS print_jobs_quote ON print_jobs(owner_sub, quote_id)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS print_jobs_ml_order ON print_jobs(owner_sub, ml_order_id)"
         )
         # Saida de material: qual compra (lote) foi consumida por qual job.
         conn.execute(
@@ -247,6 +338,20 @@ def _ensure_schema(conn: sqlite3.Connection, key: str) -> None:
         )
         conn.execute(
             "CREATE INDEX IF NOT EXISTS material_lots_status ON material_lots(owner_sub, status)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS material_usages_material "
+            "ON material_usages(owner_sub, material_id, used_at)"
+        )
+        # A mesma linha de extrato não entra duas vezes no mesmo caixa.
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS cash_movements_import_key "
+            "ON cash_movements(owner_sub, cash_account_id, import_key) "
+            "WHERE import_key IS NOT NULL"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS cash_movements_import_batch "
+            "ON cash_movements(owner_sub, import_batch_id)"
         )
         # Orçamentos antigos criados a partir de prospecção entram em "Em contato".
         conn.execute("UPDATE quotes SET crm_stage = 'contact' WHERE crm_stage = 'prospecting'")

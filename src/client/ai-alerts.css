@@ -1,0 +1,327 @@
+/* Sino de alertas no topo + aba "IA e alertas" em Configurações. */
+
+.alerts-root {
+  position: relative;
+}
+
+.alerts-bell {
+  position: relative;
+}
+
+.alerts-bell.on {
+  background: var(--indigo-soft);
+  color: var(--indigo);
+}
+
+.alerts-badge {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 9px;
+  font-size: 10px;
+  font-style: normal;
+  font-weight: 700;
+  line-height: 17px;
+  text-align: center;
+  color: #fff;
+  box-shadow: 0 0 0 2px var(--card);
+}
+
+.alerts-badge.critical {
+  background: var(--red);
+}
+
+.alerts-badge.warning {
+  background: var(--warn-ink);
+  color: #1a1203;
+}
+
+.alerts-panel {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 0;
+  z-index: 60;
+  width: min(420px, calc(100vw - 24px));
+  max-height: min(72vh, 680px);
+  display: flex;
+  flex-direction: column;
+  background: var(--glass-strong);
+  border: 1px solid var(--glass-line);
+  border-radius: 18px;
+  box-shadow: 0 30px 60px -30px rgba(var(--shadow-rgb), 0.9);
+  color: var(--ink);
+  text-align: left;
+}
+
+.alerts-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 16px 12px;
+  border-bottom: 1px solid var(--separator);
+}
+
+.alerts-head h3 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.alerts-head p {
+  margin: 3px 0 0;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.alerts-body {
+  overflow-y: auto;
+  padding: 12px 16px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.alerts-ai {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.alerts-ai small {
+  color: var(--muted);
+  font-size: 11px;
+  flex: 1;
+  min-width: 160px;
+}
+
+.alerts-link {
+  border: 0;
+  background: none;
+  padding: 0;
+  color: var(--accent-ink);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.alerts-link:hover {
+  text-decoration: underline;
+}
+
+.alerts-error {
+  margin: 0;
+  padding: 9px 11px;
+  border-radius: 11px;
+  background: var(--danger-soft);
+  color: var(--danger-ink);
+  font-size: 12px;
+}
+
+.alerts-empty {
+  margin: 6px 0;
+  padding: 14px;
+  border-radius: 12px;
+  background: var(--success-soft);
+  color: var(--success-ink);
+  font-size: 12.5px;
+}
+
+.alerts-analysis {
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-line);
+  font-size: 12.5px;
+}
+
+.alerts-analysis details {
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.alerts-analysis summary {
+  cursor: pointer;
+}
+
+.alerts-analysis pre {
+  white-space: pre-wrap;
+  font-size: 10.5px;
+  margin: 6px 0 0;
+  max-height: 160px;
+  overflow: auto;
+}
+
+.alerts-md p {
+  margin: 0 0 5px;
+  line-height: 1.45;
+}
+
+.alerts-md .alerts-md-h {
+  font-weight: 700;
+  margin-top: 6px;
+}
+
+.alerts-md .alerts-md-li {
+  padding-left: 8px;
+}
+
+.alerts-card {
+  padding: 11px 12px;
+  border-radius: 13px;
+  background: var(--glass-soft);
+  border: 1px solid var(--separator);
+  border-left: 3px solid var(--warn-ink);
+}
+
+.alerts-card.critical {
+  border-left-color: var(--red);
+}
+
+.alerts-card-top {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 5px;
+}
+
+.alerts-tag,
+.alerts-sev {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--fill);
+  color: var(--muted);
+}
+
+.alerts-sev.critical {
+  background: var(--danger-soft);
+  color: var(--danger-ink);
+}
+
+.alerts-sev.warning {
+  background: var(--warn-soft);
+  color: var(--warn-ink);
+}
+
+.alerts-card h4 {
+  margin: 0 0 3px;
+  font-size: 13px;
+}
+
+.alerts-card > p {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.alerts-card ul {
+  margin: 6px 0 4px;
+  padding-left: 16px;
+  font-size: 11.5px;
+}
+
+.alerts-card li {
+  margin: 2px 0;
+}
+
+.alerts-more {
+  color: var(--muted);
+  list-style: none;
+  margin-left: -16px;
+}
+
+/* ---------- aba IA e alertas ---------- */
+
+.ai-settings-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 680px;
+}
+
+.ai-settings-block h3 {
+  margin: 0 0 6px;
+  font-size: 15px;
+}
+
+.ai-settings-hint {
+  margin: 0 0 12px;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.ai-settings-privacy {
+  padding: 11px 13px;
+  border-radius: 12px;
+  background: var(--fill);
+}
+
+.ai-settings-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.ai-settings-presets button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  border: 1px solid var(--line);
+  background: var(--fill-2);
+  color: var(--ink);
+  border-radius: 12px;
+  padding: 9px 13px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ai-settings-presets button small {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.ai-settings-presets button.on {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+
+.ai-settings-toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.ai-settings-toggle input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+}
+
+.ai-settings-ok {
+  margin: 0;
+  padding: 9px 11px;
+  border-radius: 11px;
+  background: var(--success-soft);
+  color: var(--success-ink);
+  font-size: 12px;
+}
+
+.ai-settings-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}

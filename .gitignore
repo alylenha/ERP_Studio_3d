@@ -59,3 +59,10 @@ desktop.ini
 .DS_Store
 .vscode/
 .idea/
+
+# Painel do ERP (executável gerado; o código está em scripts/painel)
+/*.exe
+
+# OpenWA local (gateway WhatsApp não oficial): código de terceiros, sessão do WhatsApp e chave da API
+openwa/
+scripts/painel/*.exe

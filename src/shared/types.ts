@@ -8,6 +8,9 @@ export type Partner = {
   id: string
   name: string
   description: string | null
+  phone: string | null
+  email: string | null
+  address: string | null
   ownerSub: string
   createdAt: number
   updatedAt: number
@@ -95,6 +98,40 @@ export type PrintJob = {
   ownerSub: string
   createdAt: number
   updatedAt: number
+  // Peças do job; jobs antigos valem 1.
+  quantity?: number
+  quoteId?: string | null
+  cancelledAt?: number | null
+  cancelReason?: string | null
+}
+// Registro da trilha de auditoria do job (editar, cancelar, reativar, remover).
+export type JobChangeItem = {
+  field: string
+  label: string
+  before: string | null
+  after: string | null
+}
+export type JobChange = {
+  id: string
+  printJobId: string
+  jobName: string | null
+  action: 'edit' | 'cancel' | 'reactivate' | 'delete'
+  actor: string | null
+  reason: string | null
+  changes: JobChangeItem[]
+  createdAt: number
+}
+export type JobImpact = {
+  stage: string
+  done: boolean
+  cancelled: boolean
+  canCancel: boolean
+  consumedGrams: number
+  consumedComponents: number
+  failures: number
+  quoteNumber: string | null
+  editWarnings: string[]
+  cancelWarnings: string[]
 }
 export type Material = {
   id: string
@@ -116,9 +153,26 @@ export type Material = {
   supplier: string | null
   reorderPoint: number
   location: string | null
+  // Insumo de acabamento/montagem/embalagem (só itens agregados). Sem grupo,
+  // o agregado é componente do produto (argola, ímã, switch).
+  supplyGroup?: 'finishing' | 'assembly' | 'packaging' | null
+  // Especificação livre: grão da lixa, volume do spray, número do pincel.
+  spec?: string | null
   ownerSub: string
   createdAt: number
   updatedAt: number
+}
+// Uso de insumo lançado à mão (pode ter saído de mais de um lote).
+export type MaterialUsage = {
+  id: string
+  materialId: string
+  materialName: string | null
+  unit: string | null
+  quantity: number
+  totalCost: number
+  notes: string | null
+  usedAt: number
+  createdAt: number
 }
 export type ProductionLog = {
   id: string
@@ -181,6 +235,21 @@ export type CashMovement = {
   createdAt: number
   updatedAt: number
 }
+export type BankImport = {
+  id: string
+  cashAccountId: string
+  profile: string
+  fileName: string | null
+  fileHash: string | null
+  periodStart: number | null
+  periodEnd: number | null
+  lineCount: number
+  importedCount: number
+  skippedCount: number
+  totalIn: number
+  totalOut: number
+  createdAt: number
+}
 export type RecurringInvoice = {
   id: string
   partnerId: string
@@ -205,7 +274,21 @@ export type InvoiceSettlement = {
   invoiceId: string
   cashMovementId: string
   amount: number
+  // Parcela quitada por esta baixa (fatura parcelada); null = à vista.
+  installmentId?: string | null
   createdAt: number
+}
+// Parcela da fatura: entrada (isDownPayment) ou parcela com vencimento próprio.
+export type InvoiceInstallment = {
+  id: string
+  invoiceId: string
+  seq: number
+  amount: number
+  dueDate: number | null
+  isDownPayment: boolean
+  status: string
+  paidDate: number | null
+  cashMovementId: string | null
 }
 export type MaterialLot = {
   id: string
@@ -356,9 +439,44 @@ export type QuoteItem = {
   quantity: number
   unitPrice: number
   total: number
+  // Peças atendidas pelo estoque de prontos (sem produção).
+  fromStock: number
   ownerSub: string
   createdAt: number
   updatedAt: number
+}
+// Estoque de produtos prontos: saldo por produto do catálogo.
+export type FinishedStockItem = {
+  productId: string
+  name: string
+  sku: string | null
+  active: boolean
+  sellPrice: number
+  costPrice: number
+  onHand: number
+  reserved: number
+  available: number
+  averageCost: number
+  stockValue: number
+  lastMoveAt: number | null
+}
+export type FinishedStockMove = {
+  id: string
+  productId: string
+  productName: string | null
+  kind: string
+  kindLabel: string
+  quantity: number
+  unitCost: number
+  quoteId: string | null
+  quoteNumber: string | null
+  invoiceId: string | null
+  invoiceNumber: string | null
+  printJobId: string | null
+  printJobName: string | null
+  notes: string | null
+  movedAt: number
+  createdAt: number
 }
 export type JobStageEvent = {
   id: string

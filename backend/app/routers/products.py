@@ -264,6 +264,17 @@ async def delete_product(
     ).fetchone()
     if existing is None:
         return error("Produto não encontrado.", 404)
+    stock = conn.execute(
+        "SELECT COALESCE(SUM(quantity), 0) FROM product_stock_moves "
+        "WHERE owner_sub = ? AND product_id = ?",
+        (owner, product_id),
+    ).fetchone()[0]
+    if float(stock or 0) > 1e-9:
+        return error(
+            f"Este produto tem {float(stock):g} peça(s) no estoque de prontos. "
+            "Dê baixa (acerto) antes de excluir, ou só desative o produto.",
+            409,
+        )
     conn.execute(
         "DELETE FROM product_versions WHERE product_id = ? AND owner_sub = ?", (product_id, owner)
     )

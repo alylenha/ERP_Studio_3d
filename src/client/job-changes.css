@@ -1,0 +1,122 @@
+/* Editar / cancelar job e histórico de alterações. Só tokens de tema. */
+
+.job-change-modal {
+  width: min(640px, calc(100vw - 32px));
+}
+
+.job-change-modal.narrow {
+  width: min(460px, calc(100vw - 32px));
+}
+
+.job-change-modal textarea {
+  border: 1px solid var(--line);
+  background: var(--fill-2);
+  border-radius: 11px;
+  padding: 10px 12px;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--ink);
+  width: 100%;
+  resize: vertical;
+}
+
+.job-change-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 0 var(--space-3, 12px);
+}
+
+.job-change-wide {
+  grid-column: 1 / -1;
+}
+
+.job-change-warnings {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 12px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.job-change-warnings li {
+  font-size: 11.5px;
+  line-height: 1.4;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--fill-2);
+  color: var(--ink);
+}
+
+.job-change-warnings li.warn {
+  background: var(--warn-soft);
+  color: var(--warn-ink);
+}
+
+.job-change-preview {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border: 1px dashed var(--line);
+  border-radius: 11px;
+  font-size: 11.5px;
+}
+
+.job-change-preview ul {
+  margin: 6px 0 0;
+  padding-left: 16px;
+}
+
+.job-change-preview p {
+  margin: 4px 0 0;
+  color: var(--muted);
+}
+
+.job-change-log li.job-change-entry {
+  align-items: start;
+}
+
+.job-change-log li.job-change-entry .stage-history-dot {
+  margin-top: 4px;
+}
+
+.job-change-log li.cancel .stage-history-dot,
+.job-change-log li.delete .stage-history-dot {
+  background: var(--danger-ink);
+}
+
+.job-change-log li.reactivate .stage-history-dot {
+  background: var(--warn-ink);
+}
+
+.job-change-reason {
+  font-style: italic;
+}
+
+.job-change-diff s {
+  opacity: 0.7;
+}
+
+.job-change-diff b {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.job-cancelled-banner {
+  margin-top: var(--space-3, 12px);
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: var(--danger-soft);
+  color: var(--danger-ink);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.list-filter-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: inherit;
+  opacity: 0.85;
+  cursor: pointer;
+}

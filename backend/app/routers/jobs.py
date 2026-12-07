@@ -17,6 +17,7 @@ from ..component_usage import (
 )
 from ..db import db_dep
 from ..filament_usage import material_label, release_job_usage, sync_job_usage
+from ..job_changes import actor_name, diff_job, is_cancelled, record_change
 from ..stages import (
     BACKWARD_STAGE_CONFIRMATION,
     is_backward_move,
@@ -35,7 +36,7 @@ JOB_FIELDS = (
     "started_at, completed_at, created_at, updated_at"
 )
 
-JOB_COLUMNS = f"id, {JOB_FIELDS}"
+JOB_COLUMNS = f"id, {JOB_FIELDS}, quantity, quote_id, cancelled_at, cancel_reason"
 
 JOB_COMPONENT_COLUMNS = (
     "id, print_job_id, material_id, material_name, unit, quantity, unit_cost, position, "
@@ -72,6 +73,10 @@ def map_job(row: sqlite3.Row) -> dict:
         "completedAt": row["completed_at"],
         "createdAt": row["created_at"],
         "updatedAt": row["updated_at"],
+        "quantity": row["quantity"] if row["quantity"] else 1,
+        "quoteId": row["quote_id"],
+        "cancelledAt": row["cancelled_at"],
+        "cancelReason": row["cancel_reason"],
     }
 
 
@@ -200,6 +205,8 @@ async def create_job(
     material = text(body.get("material"))
     if material_id:
         material = material_label(conn, owner, material_id) or material
+    quantity = num(body.get("quantity"), 1.0) or 1.0
+    quantity = quantity if quantity > 0 else 1.0
     job = {
         "name": body.get("name"),
         "description": text(body.get("description")),
@@ -246,9 +253,13 @@ async def create_job(
             now,
         ),
     )
+    conn.execute(
+        "UPDATE print_jobs SET quantity = ? WHERE id = ? AND owner_sub = ?",
+        (quantity, job_id, owner),
+    )
     if job["product_id"]:
         copy_product_checklist(conn, owner, job["product_id"], job_id, now)
-        copy_product_components(conn, owner, job["product_id"], job_id, now)
+        copy_product_components(conn, owner, job["product_id"], job_id, now, quantity)
     conn.execute(
         "INSERT INTO job_stage_events (id, owner_sub, print_job_id, from_stage, to_stage, "
         "entered_at, created_at) VALUES (?, ?, ?, NULL, ?, ?, ?)",
@@ -283,6 +294,10 @@ async def create_job(
                 "completedAt": None,
                 "createdAt": now,
                 "updatedAt": now,
+                "quantity": quantity,
+                "quoteId": None,
+                "cancelledAt": None,
+                "cancelReason": None,
             }
         },
         status_code=201,
@@ -309,10 +324,13 @@ async def update_job(
     else:
         next_stage = None
     current = conn.execute(
-        "SELECT stage, status, material_id, product_id, company_id FROM print_jobs "
+        "SELECT name, description, stage, status, priority, material_id, product_id, "
+        "company_id, filament_used, print_time, cost_price, sell_price FROM print_jobs "
         "WHERE id = ? AND owner_sub = ?",
         (job_id, owner),
     ).fetchone()
+    if current is not None and is_cancelled(current["status"]):
+        return error("Job cancelado. Reative o job antes de editar.", 409)
     current_stage = None
     if current is not None:
         current_stage = current["stage"] or stage_for_status(current["status"])
@@ -364,6 +382,19 @@ async def update_job(
             "entered_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
             (new_id(), owner, job_id, current_stage, next_stage, now, now),
         )
+    if current is not None:
+        # Edição pelo caminho antigo também entra na trilha de auditoria.
+        updated = conn.execute(
+            "SELECT name, description, priority, material_id, product_id, filament_used, "
+            "print_time, cost_price, sell_price FROM print_jobs WHERE id = ? AND owner_sub = ?",
+            (job_id, owner),
+        ).fetchone()
+        changes = diff_job(conn, owner, dict(current), dict(updated))
+        if changes:
+            record_change(
+                conn, owner, job_id, updated["name"], "edit", actor_name(user),
+                text(body.get("reason")), changes, now,
+            )
     if body.get("product_id"):
         existing = conn.execute(
             "SELECT COUNT(*) AS total FROM job_checklist_items "
@@ -449,6 +480,8 @@ async def move_job_stage(
     ).fetchone()
     if job is None:
         return error("Job não encontrado.", 404)
+    if is_cancelled(job["status"]):
+        return error("Job cancelado. Reative o job antes de mudar a fase.", 409)
     current = job["stage"] or stage_for_status(job["status"])
     if current == stage:
         return {"ok": True, "stage": stage, "moved": False}
@@ -466,7 +499,14 @@ async def move_job_stage(
     return {"ok": True, "stage": stage, "status": status, "completedAt": completed_at, "moved": True}
 
 
-def remove_job(conn: sqlite3.Connection, owner: str, job_id: str, now: int) -> None:
+def remove_job(
+    conn: sqlite3.Connection,
+    owner: str,
+    job_id: str,
+    now: int,
+    actor: str = "Sistema",
+    reason: str | None = None,
+) -> None:
     """Apaga o job: devolve filamento e agregados e mantém as falhas registradas.
 
     O job é dono da ficha de agregados, do checklist e do histórico de fases.
@@ -477,6 +517,9 @@ def remove_job(conn: sqlite3.Connection, owner: str, job_id: str, now: int) -> N
     job = conn.execute(
         "SELECT name FROM print_jobs WHERE id = ? AND owner_sub = ?", (job_id, owner)
     ).fetchone()
+    if job is not None:
+        # A trilha do job fica: a remoção é o último registro dela.
+        record_change(conn, owner, job_id, job["name"], "delete", actor, reason, [], now)
     release_job_usage(conn, owner, job_id, now)
     release_job_component_usage(conn, owner, job_id, now)
     conn.execute(
@@ -505,7 +548,7 @@ def delete_job(
     conn: sqlite3.Connection = Depends(db_dep),
     user: dict = Depends(current_user),
 ):
-    remove_job(conn, user["sub"], job_id, now_ms())
+    remove_job(conn, user["sub"], job_id, now_ms(), actor_name(user), "Job excluído")
     return {"ok": True}
 
 
