@@ -41,6 +41,7 @@ from .routers import (
     job_changes,
     jobs,
     mercadolivre,
+    gmail,
     payables,
     photos,
     pricing,
@@ -298,6 +299,7 @@ app.include_router(ai.router)
 app.include_router(alerts.router)
 app.include_router(whatsapp.router)
 app.include_router(mercadolivre.router)
+app.include_router(gmail.router)
 
 
 @app.api_route(

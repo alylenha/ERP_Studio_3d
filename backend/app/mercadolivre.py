@@ -1045,4 +1045,12 @@ class Scheduler:
                         tick(conn, owner)
             except Exception:  # noqa: BLE001 - o agendador não pode morrer
                 logger.exception("Mercado Livre: erro no agendador.")
+            # Aviso de e-mail de venda (Gmail): independe da API do ML estar ligada.
+            try:
+                from . import gmail_alerts
+
+                with self._get_db() as conn:
+                    gmail_alerts.tick_all(conn)
+            except Exception:  # noqa: BLE001
+                logger.exception("Gmail: erro no agendador.")
             self._stop.wait(self._period)

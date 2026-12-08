@@ -459,6 +459,7 @@ export function MercadoLivreSettingsPanel() {
       </section>
 
       <NtfyCard settings={settings} onChange={setSettings} />
+      <GmailCard ntfyOn={settings.ntfy.enabled && !!settings.ntfy.topic} />
       {settings.connected && <LinksCard />}
     </div>
   )
@@ -585,6 +586,256 @@ function NtfyCard({ settings, onChange }: { settings: MLSettings; onChange: (val
               Gerar tópico novo
             </button>
           </div>
+        </>
+      )}
+      {notice && <p className={`ml-notice ${notice.ok ? 'ok' : 'error'}`}>{notice.text}</p>}
+    </section>
+  )
+}
+
+/* ------------------------------------------------------------------ *
+ * Aviso de e-mail de venda (Gmail somente leitura → ntfy)
+ * ------------------------------------------------------------------ */
+
+type GmailSettings = {
+  clientId: string
+  hasClientSecret: boolean
+  redirectUri: string
+  defaultRedirectUri: string
+  connected: boolean
+  account: string | null
+  enabled: boolean
+  intervalMinutes: number
+  lastCheckAt: number | null
+  lastCheckError: string | null
+  lastCheckFound: number | null
+  lastCheckSuspicious: number | null
+  nextCheckAt: number | null
+  pending: number
+  ntfyReady: boolean
+}
+
+type GmailSummary = { checked: number; found: number; notified: number; suspicious: number; pending: number }
+
+function GmailCard({ ntfyOn }: { ntfyOn: boolean }) {
+  const [settings, setSettings] = useState<GmailSettings | null>(null)
+  const [form, setForm] = useState({ clientId: '', clientSecret: '', redirectUri: '' })
+  const [authUrl, setAuthUrl] = useState('')
+  const [returned, setReturned] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null)
+
+  const load = useCallback(async () => {
+    const data = await api<GmailSettings>('/api/gmail/settings')
+    setSettings(data)
+    setForm({ clientId: data.clientId, clientSecret: '', redirectUri: data.redirectUri || data.defaultRedirectUri })
+  }, [])
+
+  useEffect(() => {
+    void load().catch((err) => setNotice({ ok: false, text: String(err.message || err) }))
+  }, [load])
+
+  // A conexão pode terminar em outra aba (página de retorno do ERP): recarrega ao voltar.
+  useEffect(() => {
+    if (!authUrl) return
+    const onFocus = () => void load().then(() => undefined).catch(() => undefined)
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [authUrl, load])
+
+  async function run<T>(action: () => Promise<T>, success?: (result: T) => string) {
+    setBusy(true)
+    setNotice(null)
+    try {
+      const result = await action()
+      if (success) setNotice({ ok: true, text: success(result) })
+      return result
+    } catch (err) {
+      setNotice({ ok: false, text: err instanceof Error ? err.message : 'Algo deu errado.' })
+      return null
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function put(body: Record<string, unknown>, success?: string) {
+    const data = await run(
+      () => api<GmailSettings>('/api/gmail/settings', { method: 'PUT', body: JSON.stringify(body) }),
+      success ? () => success : undefined,
+    )
+    if (data) setSettings(data)
+    return data
+  }
+
+  async function saveApp() {
+    const body: Record<string, string> = { clientId: form.clientId.trim(), redirectUri: form.redirectUri.trim() }
+    if (form.clientSecret.trim()) body.clientSecret = form.clientSecret.trim()
+    if (await put(body, 'Dados do cliente do Google salvos.')) setForm((previous) => ({ ...previous, clientSecret: '' }))
+  }
+
+  async function startConnect() {
+    const data = await run(() => api<{ url: string }>('/api/gmail/oauth/start', { method: 'POST' }))
+    if (data) {
+      setAuthUrl(data.url)
+      window.open(data.url, '_blank', 'noopener')
+    }
+  }
+
+  async function finishConnect() {
+    const data = await run(
+      () => api<GmailSettings>('/api/gmail/oauth/exchange', { method: 'POST', body: JSON.stringify({ code: returned }) }),
+      (result) => `Gmail ${result.account || ''} conectado. Só e-mails que chegarem a partir de agora geram aviso.`,
+    )
+    if (data) {
+      setSettings(data)
+      setAuthUrl('')
+      setReturned('')
+    }
+  }
+
+  async function checkNow() {
+    await run(
+      () => api<{ summary: GmailSummary; settings: GmailSettings }>('/api/gmail/check', { method: 'POST' }),
+      (result) => {
+        setSettings(result.settings)
+        const s = result.summary
+        if (!s.found) return `Verificado: ${s.checked} e-mail(s) novo(s) na caixa, nenhum de venda.`
+        return `Verificado: ${s.found} e-mail(s) de venda${s.notified ? ', aviso enviado.' : '. O aviso ficou pendente.'}`
+      },
+    )
+  }
+
+  async function disconnect() {
+    if (!window.confirm('Desconectar o Gmail? O ERP para de olhar a caixa e o Google revoga o acesso.')) return
+    const data = await run(() => api<GmailSettings>('/api/gmail/disconnect', { method: 'POST' }), () => 'Gmail desconectado.')
+    if (data) setSettings(data)
+  }
+
+  if (!settings) {
+    return (
+      <section className="settings-card" aria-label="Aviso de e-mail de venda">
+        <h2>Aviso de e-mail de venda (Gmail)</h2>
+        {notice ? <p className="ml-notice error">{notice.text}</p> : <p className="settings-hint">Carregando…</p>}
+      </section>
+    )
+  }
+
+  return (
+    <section className="settings-card" aria-label="Aviso de e-mail de venda">
+      <h2>Aviso de e-mail de venda (Gmail)</h2>
+      <p className="settings-hint ml-first">
+        O ERP olha a caixa do Gmail e, quando chega um e-mail de venda do Mercado Livre, manda pelo ntfy só a frase
+        "Chegou um e-mail de venda do Mercado Livre". A permissão é somente leitura de cabeçalhos (remetente e assunto):
+        o Google não entrega o corpo nem anexos. E-mail que não passa na verificação de autenticidade do Gmail é
+        ignorado (golpe comum contra vendedores).
+      </p>
+      {!ntfyOn && <p className="ml-notice error">Ligue os avisos do ntfy no quadro acima para receber no celular.</p>}
+      {settings.connected ? (
+        <>
+          <div className="settings-row">
+            <span className="settings-label">Conta</span>
+            <span className="settings-value">
+              <span className="pill paid">Conectada</span> {settings.account}
+            </span>
+          </div>
+          <div className="settings-row">
+            <span className="settings-label">Verificação automática</span>
+            <span className="settings-value">
+              <label className="ml-inline">
+                <input type="checkbox" checked={settings.enabled} disabled={busy} onChange={(event) => void put({ enabled: event.target.checked })} />
+                {settings.enabled ? 'Ligada' : 'Desligada'}
+              </label>
+            </span>
+          </div>
+          <div className="settings-row">
+            <span className="settings-label">Intervalo</span>
+            <span className="settings-value">
+              <select value={settings.intervalMinutes} disabled={busy} onChange={(event) => void put({ intervalMinutes: Number(event.target.value) }, 'Intervalo salvo.')}>
+                {INTERVALS.map((item) => (
+                  <option key={item.minutes} value={item.minutes}>
+                    {item.label}
+                  </option>
+                ))}
+              </select>
+            </span>
+          </div>
+          <div className="settings-row">
+            <span className="settings-label">Última verificação</span>
+            <span className="settings-value">
+              {when(settings.lastCheckAt)}
+              {settings.nextCheckAt ? ` · próxima ${when(settings.nextCheckAt)}` : ''}
+            </span>
+          </div>
+          {settings.lastCheckError && <p className="ml-notice error">{settings.lastCheckError}</p>}
+          {!!settings.lastCheckSuspicious && (
+            <p className="ml-notice error">
+              {settings.lastCheckSuspicious} e-mail(s) com cara de venda do Mercado Livre falharam na verificação de
+              autenticidade e foram ignorados. Não clique em links deles; confira as vendas no app do Mercado Livre.
+            </p>
+          )}
+          <div className="settings-actions">
+            <button type="button" className="primary" disabled={busy} onClick={() => void checkNow()}>
+              {busy ? 'Verificando…' : 'Verificar agora'}
+            </button>
+            <button type="button" className="ghost" disabled={busy} onClick={() => void disconnect()}>
+              Desconectar
+            </button>
+          </div>
+        </>
+      ) : (
+        <>
+          {settings.lastCheckError && <p className="ml-notice error">{settings.lastCheckError}</p>}
+          <p className="settings-hint">
+            No Google Cloud Console: crie um projeto, ative a Gmail API, configure a tela de consentimento (Externo, com
+            o seu e-mail como usuário de teste) e crie um ID do cliente OAuth do tipo "Aplicativo da Web" com a URL de
+            retorno abaixo. Copie o ID e a chave secreta para cá.
+          </p>
+          <label className="field">
+            <span>ID do cliente (termina com .apps.googleusercontent.com)</span>
+            <input value={form.clientId} spellCheck={false} onChange={(event) => setForm((previous) => ({ ...previous, clientId: event.target.value }))} />
+          </label>
+          <label className="field">
+            <span>Chave secreta do cliente{settings.hasClientSecret ? ' · já salva, deixe vazio para manter' : ''}</span>
+            <input type="password" autoComplete="off" value={form.clientSecret} onChange={(event) => setForm((previous) => ({ ...previous, clientSecret: event.target.value }))} />
+          </label>
+          <label className="field">
+            <span>URL de retorno (cadastre igual no Google)</span>
+            <input value={form.redirectUri} spellCheck={false} onChange={(event) => setForm((previous) => ({ ...previous, redirectUri: event.target.value }))} />
+          </label>
+          <div className="settings-actions">
+            <button type="button" className="ghost" disabled={busy} onClick={() => void saveApp()}>
+              Salvar dados do cliente
+            </button>
+            <button
+              type="button"
+              className="primary"
+              disabled={busy || !settings.clientId || !settings.hasClientSecret || !settings.redirectUri}
+              onClick={() => void startConnect()}
+            >
+              Conectar Gmail
+            </button>
+          </div>
+          {authUrl && (
+            <div className="ml-connect">
+              <p>
+                Uma aba do Google abriu. Entre com o Gmail que recebe os e-mails de venda e autorize. Se o ERP estiver
+                aberto neste PC, a conexão termina sozinha. Se a página de retorno não carregar, copie o endereço inteiro
+                da barra e cole aqui:
+              </p>
+              <label className="field">
+                <span>Endereço da página de retorno</span>
+                <input value={returned} spellCheck={false} placeholder="http://localhost:3000/api/gmail/callback?code=…&state=…" onChange={(event) => setReturned(event.target.value)} />
+              </label>
+              <div className="settings-actions">
+                <a className="ghost ml-link" href={authUrl} target="_blank" rel="noreferrer">
+                  Abrir a autorização de novo
+                </a>
+                <button type="button" className="primary" disabled={busy || !returned.trim()} onClick={() => void finishConnect()}>
+                  Concluir conexão
+                </button>
+              </div>
+            </div>
+          )}
         </>
       )}
       {notice && <p className={`ml-notice ${notice.ok ? 'ok' : 'error'}`}>{notice.text}</p>}

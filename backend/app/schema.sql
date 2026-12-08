@@ -794,3 +794,40 @@ CREATE TABLE IF NOT EXISTS ml_orders (
     updated_at INTEGER NOT NULL,
     UNIQUE (owner_sub, order_id)
   );
+
+-- Aviso de e-mail de venda do Mercado Livre (Gmail somente leitura, escopo
+-- gmail.metadata). Tokens e e-mail da conta cifrados com secret_box.
+CREATE TABLE IF NOT EXISTS gmail_settings (
+    owner_sub TEXT PRIMARY KEY,
+    enabled INTEGER NOT NULL DEFAULT 0,
+    client_id TEXT,
+    client_secret TEXT,
+    redirect_uri TEXT,
+    access_token TEXT,
+    refresh_token TEXT,
+    token_expires_at INTEGER,
+    account_email TEXT,
+    oauth_state TEXT,
+    code_verifier TEXT,
+    check_interval_minutes INTEGER NOT NULL DEFAULT 240,
+    history_id TEXT,
+    connected_at INTEGER,
+    last_check_at INTEGER,
+    last_check_error TEXT,
+    last_check_found INTEGER,
+    last_check_suspicious INTEGER,
+    auth_alerted INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+
+-- Só o ID opaco da mensagem do Gmail (sem assunto, remetente ou conteúdo):
+-- cada e-mail de venda avisa uma vez só.
+CREATE TABLE IF NOT EXISTS gmail_seen (
+    owner_sub TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    received_at INTEGER,
+    notified_at INTEGER,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (owner_sub, message_id)
+  );
