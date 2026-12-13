@@ -80,6 +80,15 @@ export function compositionFor(
   }
 
   if (!hasInputs) {
+    // Sem a versão, estima as taxas como a mesma fração do preço cheio do
+    // produto. Assim um desconto no item reduz o lucro, e não as taxas.
+    const listPrice = Math.max(product.sellPrice, 0)
+    if (listPrice > 0) {
+      const unitCost = Math.max(product.costPrice, 0)
+      const chargesShare = Math.max(1 - unitCost / listPrice - product.marginPct / 100, 0)
+      const charges = total * chargesShare
+      return { cost, charges, profit: total - cost - charges, total }
+    }
     const profit = total * (product.marginPct / 100)
     return { cost, charges: total - cost - profit, profit, total }
   }
@@ -204,7 +213,15 @@ export function QuoteDocument({
               return (
                 <Fragment key={item.id}>
                   <tr>
-                    <td>{item.description}</td>
+                    <td>
+                      {item.description}
+                      {item.discountPct > 0 && (
+                        <small className="doc-discount">
+                          {' '}
+                          (desconto de {String(item.discountPct).replace('.', ',')}%)
+                        </small>
+                      )}
+                    </td>
                     <td>{item.quantity}</td>
                     <td>{brl(item.unitPrice)}</td>
                     <td>{brl(item.total)}</td>
@@ -252,6 +269,18 @@ export function QuoteDocument({
             )}
           </tbody>
           <tfoot>
+            {quote.subtotal - quote.total > 0.004 && (
+              <>
+                <tr className="doc-subtotal">
+                  <td colSpan={3}>Subtotal</td>
+                  <td>{brl(quote.subtotal)}</td>
+                </tr>
+                <tr className="doc-subtotal">
+                  <td colSpan={3}>Descontos</td>
+                  <td>− {brl(quote.subtotal - quote.total)}</td>
+                </tr>
+              </>
+            )}
             <tr>
               <td colSpan={3}>Total</td>
               <td>{brl(quote.total)}</td>

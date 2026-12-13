@@ -1734,7 +1734,19 @@ type QuoteDraftItem = {
   unitPrice: string
   // Peças do estoque de prontos (texto do campo; vazio = nenhuma).
   fromStock: string
+  // Desconto do item em % (texto do campo; vazio = sem desconto).
+  discountPct: string
 }
+
+/** Desconto do item do orçamento, em %, limitado a 0–100. */
+const quoteDiscount = (raw: string | number | undefined) =>
+  Math.min(Math.max(typeof raw === 'number' ? raw : toNumber(raw || '0'), 0), 100)
+
+/** Valor do item já com o desconto: quantidade × unitário × (1 − desc/100). */
+const quoteDraftItemTotal = (item: QuoteDraftItem) =>
+  toNumber(item.quantity || '0') *
+  toNumber(item.unitPrice || '0') *
+  (1 - quoteDiscount(item.discountPct) / 100)
 
 function QuoteItemsEditor({
   items,
@@ -1750,10 +1762,11 @@ function QuoteItemsEditor({
   // Peças prontas que este orçamento pode usar, por produto.
   stock?: Record<string, number>
 }) {
-  const total = items.reduce(
+  const gross = items.reduce(
     (sum, item) => sum + toNumber(item.quantity || '0') * toNumber(item.unitPrice || '0'),
     0,
   )
+  const total = items.reduce((sum, item) => sum + quoteDraftItemTotal(item), 0)
 
   function updateItem(id: string, patch: Partial<QuoteDraftItem>) {
     setItems((previous) => previous.map((item) => (item.id === id ? { ...item, ...patch } : item)))
@@ -1777,9 +1790,19 @@ function QuoteItemsEditor({
   return (
     <div className="quote-items">
       <span className="calc-lines-head">{title}</span>
+      {items.length > 0 && (
+        <div className="quote-item-row has-disc quote-edit-cols" aria-hidden="true">
+          <span>Produto</span>
+          <span>Descrição</span>
+          <span>Qtd</span>
+          <span>Unitário</span>
+          <span>Desc. %</span>
+          <span />
+        </div>
+      )}
       {items.map((item) => (
         <Fragment key={item.id}>
-        <div className="quote-item-row">
+        <div className="quote-item-row has-disc">
           <select
             value={item.productId}
             onChange={(event) => pickProduct(item.id, event.target.value)}
@@ -1813,6 +1836,14 @@ function QuoteItemsEditor({
             placeholder="Valor"
             aria-label="Valor unitário"
           />
+          <input
+            value={item.discountPct}
+            inputMode="decimal"
+            onChange={(event) => updateItem(item.id, { discountPct: event.target.value })}
+            placeholder="0"
+            aria-label="Desconto em %"
+            title="Desconto do item em %"
+          />
           <button
             type="button"
             className="calc-item-remove"
@@ -1840,13 +1871,20 @@ function QuoteItemsEditor({
           onClick={() =>
             setItems((previous) => [
               ...previous,
-              { id: `qi-${Date.now()}`, productId: '', description: '', quantity: '1', unitPrice: '', fromStock: '' },
+              { id: `qi-${Date.now()}`, productId: '', description: '', quantity: '1', unitPrice: '', fromStock: '', discountPct: '' },
             ])
           }
         >
           + Adicionar item
         </button>
-        <strong>{brl(total)}</strong>
+        <span className="quote-items-total">
+          {gross - total > 0.004 && (
+            <small>
+              {brl(gross)} − desconto {brl(gross - total)}
+            </small>
+          )}
+          <strong>{brl(total)}</strong>
+        </span>
       </div>
     </div>
   )
@@ -1880,6 +1918,7 @@ function QuoteModal({
       quantity: number
       unit_price: number
       from_stock: number
+      discount_pct: number
     }[]
   }) => Promise<void>
 }) {
@@ -1898,8 +1937,9 @@ function QuoteModal({
           quantity: String(item.quantity),
           unitPrice: String(item.unitPrice),
           fromStock: item.fromStock > 0 ? String(item.fromStock) : '',
+          discountPct: item.discountPct > 0 ? String(item.discountPct) : '',
         }))
-      : [{ id: `qi-${Date.now()}`, productId: '', description: '', quantity: '1', unitPrice: '', fromStock: '' }],
+      : [{ id: `qi-${Date.now()}`, productId: '', description: '', quantity: '1', unitPrice: '', fromStock: '', discountPct: '' }],
   )
   // Orçamento já faturado ou perdido não reserva mais: só conta o disponível.
   const quoteStock = useMemo(
@@ -1928,6 +1968,7 @@ function QuoteModal({
           from_stock: item.productId
             ? Math.max(0, Math.min(toNumber(item.fromStock || '0'), quantity))
             : 0,
+          discount_pct: quoteDiscount(item.discountPct),
         }
       })
     setBusy(true)
@@ -3555,7 +3596,7 @@ function App() {
       weight_g: payload.inputs.weightG,
       print_hours: payload.inputs.printHours,
       cost_price: payload.result.costPerPiece,
-      sell_price: payload.result.suggestedPrice,
+      sell_price: payload.result.salePrice,
       margin_pct: payload.result.effectiveMarginPct,
       production_lot_id: payload.inputs.productionLotId || null,
       material_id: payload.inputs.materialId || null,
@@ -3682,7 +3723,13 @@ function App() {
     partner_id: string
     valid_until: number | null
     notes: string
-    items: { product_id: string; description: string; quantity: number; unit_price: number }[]
+    items: {
+      product_id: string
+      description: string
+      quantity: number
+      unit_price: number
+      discount_pct?: number
+    }[]
   }) {
     const editing = quoteDraft?.quote ?? null
     if (editing) {
@@ -3739,6 +3786,7 @@ function App() {
           description: item.description,
           quantity: item.quantity,
           unit_price: item.unitPrice,
+          discount_pct: item.discountPct ?? 0,
         }))
       const created = await request<{ quote: Quote }>('/api/quotes', {
         method: 'POST',
@@ -4475,6 +4523,7 @@ function App() {
             quantity: entry.quantity,
             unit_price: entry.unitPrice,
             from_stock: entry.fromStock ?? 0,
+            discount_pct: entry.discountPct ?? 0,
           })),
         }),
       })
@@ -6383,6 +6432,14 @@ function App() {
                               <span className="quote-item-code">{product?.sku || '—'}</span>
                               <span className="quote-item-name">
                                 {item.description}
+                                {item.discountPct > 0 && (
+                                  <span
+                                    className="quote-item-discount"
+                                    title={`Desconto de ${item.discountPct}% sobre ${brl(item.quantity * item.unitPrice)}`}
+                                  >
+                                    −{String(item.discountPct).replace('.', ',')}%
+                                  </span>
+                                )}
                                 {item.fromStock > 0 && (
                                   <span
                                     className="quote-item-from-stock"

@@ -441,6 +441,8 @@ export type QuoteItem = {
   total: number
   // Peças atendidas pelo estoque de prontos (sem produção).
   fromStock: number
+  // Desconto do item em % (total já vem com o desconto aplicado).
+  discountPct: number
   ownerSub: string
   createdAt: number
   updatedAt: number

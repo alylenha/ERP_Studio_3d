@@ -25,7 +25,7 @@ QUOTE_COLUMNS = (
 )
 
 QUOTE_ITEM_COLUMNS = (
-    "id, quote_id, product_id, description, quantity, unit_price, total, from_stock, "
+    "id, quote_id, product_id, description, quantity, unit_price, total, from_stock, discount_pct, "
     "created_at, updated_at"
 )
 
@@ -71,6 +71,7 @@ def map_quote_item(row: sqlite3.Row) -> dict:
         "unitPrice": row["unit_price"],
         "total": row["total"],
         "fromStock": float(row["from_stock"] or 0),
+        "discountPct": float(row["discount_pct"] or 0),
         "createdAt": row["created_at"],
         "updatedAt": row["updated_at"],
     }
@@ -99,6 +100,7 @@ def normalize_items(raw: Any) -> list[dict]:
         unit_price = num(item.get("unit_price", 0), 0.0)
         product_id = item.get("product_id") if isinstance(item.get("product_id"), str) else None
         from_stock = num(item.get("from_stock", 0), 0.0)
+        discount = num(item.get("discount_pct", 0), 0.0) or 0.0
         items.append(
             {
                 "product_id": product_id or None,
@@ -107,17 +109,45 @@ def normalize_items(raw: Any) -> list[dict]:
                 "unit_price": unit_price if unit_price is not None else 0.0,
                 # Peças atendidas pelo estoque de prontos (sem produção).
                 "from_stock": from_stock if from_stock and from_stock > 0 and product_id else 0.0,
+                # Desconto do item em %, limitado a 0–100.
+                "discount_pct": min(max(discount, 0.0), 100.0),
             }
         )
     return items
+
+
+def item_gross(item: dict) -> float:
+    """Valor do item antes do desconto (quantidade × unitário)."""
+    return item["quantity"] * item["unit_price"]
+
+
+def item_total(item: dict) -> float:
+    """Valor do item já com o desconto: é o que vai para o total, a fatura e o job."""
+    return round(item_gross(item) * (1 - (item.get("discount_pct") or 0.0) / 100), 2)
+
+
+def invoice_item_description(item: sqlite3.Row) -> str:
+    """Descrição do item na fatura; com desconto, registra o percentual."""
+    discount = float(item["discount_pct"] or 0)
+    if discount <= 0:
+        return item["description"]
+    return f"{item['description']} (desc. {discount:g}%)"
+
+
+def invoice_unit_price(item: sqlite3.Row) -> float:
+    """Unitário líquido na fatura, para que quantidade × unitário = total do item."""
+    quantity = float(item["quantity"] or 0)
+    if float(item["discount_pct"] or 0) <= 0 or quantity <= 0:
+        return item["unit_price"]
+    return float(item["total"] or 0) / quantity
 
 
 def insert_items(conn: sqlite3.Connection, owner: str, quote_id: str, items: list[dict], now: int):
     for item in items:
         conn.execute(
             "INSERT INTO quote_items (id, owner_sub, quote_id, product_id, description, quantity, "
-            "unit_price, total, from_stock, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "unit_price, total, from_stock, discount_pct, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 new_id(),
                 owner,
@@ -126,8 +156,9 @@ def insert_items(conn: sqlite3.Connection, owner: str, quote_id: str, items: lis
                 item["description"],
                 item["quantity"],
                 item["unit_price"],
-                item["quantity"] * item["unit_price"],
+                item_total(item),
                 item.get("from_stock") or 0.0,
+                item.get("discount_pct") or 0.0,
                 now,
                 now,
             ),
@@ -366,7 +397,9 @@ async def create_quote(
     problem = check_quote_reservations(conn, owner, None, items)
     if problem:
         return error(problem)
-    subtotal = sum(item["quantity"] * item["unit_price"] for item in items)
+    # subtotal = soma bruta; total = soma com os descontos dos itens.
+    subtotal = sum(item_gross(item) for item in items)
+    total = sum(item_total(item) for item in items)
     now = now_ms()
     number = str(body.get("number") or "").strip().upper()[:40]
     if not number:
@@ -403,7 +436,7 @@ async def create_quote(
             int(valid_until) if valid_until is not None else None,
             notes,
             subtotal,
-            subtotal,
+            total,
             now,
             now,
         ),
@@ -423,7 +456,7 @@ async def create_quote(
                 "validUntil": int(valid_until) if valid_until is not None else None,
                 "notes": notes,
                 "subtotal": subtotal,
-                "total": subtotal,
+                "total": total,
                 "convertedInvoiceId": None,
                 "createdAt": now,
                 "updatedAt": now,
@@ -515,11 +548,12 @@ async def update_quote(
         problem = check_quote_reservations(conn, owner, quote_id, items)
         if problem:
             return error(problem)
-        subtotal = sum(item["quantity"] * item["unit_price"] for item in items)
+        subtotal = sum(item_gross(item) for item in items)
+        total = sum(item_total(item) for item in items)
         conn.execute("DELETE FROM quote_items WHERE quote_id = ? AND owner_sub = ?", (quote_id, owner))
         insert_items(conn, owner, quote_id, items, now)
         updates.extend(["subtotal = ?", "total = ?"])
-        values.extend([subtotal, subtotal])
+        values.extend([subtotal, total])
     if not updates:
         return error("Nenhuma alteração informada.")
     # Orçamento que volta de "Produzindo"/"Finalizado" para uma fase anterior
@@ -725,9 +759,9 @@ def invoice_from_quote(
             (
                 new_id(),
                 invoice_id,
-                item["description"],
+                invoice_item_description(item),
                 item["quantity"],
-                item["unit_price"],
+                invoice_unit_price(item),
                 item["total"],
                 owner,
                 now,

@@ -16,9 +16,11 @@ export type LineItem = {
   name: string
   quantity: number
   unitCost: number
-  /** Item agregado vindo do Estoque: nome e custo ficam travados. */
+  /** Item agregado vindo do Estoque: o nome fica travado; o custo pode ser editado. */
   materialId?: string
   unit?: string
+  /** Desconto sobre o item, em % (0 a 100). */
+  discountPct?: number
 }
 
 export type PricingInputs = {
@@ -54,6 +56,8 @@ export type PricingInputs = {
   marginPct: number
   failurePct: number
   roundPrice: boolean
+  /** Preço de venda digitado à mão (R$ por peça). 0 ou vazio = usa o sugerido. */
+  manualPrice?: number
 }
 
 export type CostLine = { key: string; label: string; value: number }
@@ -67,7 +71,11 @@ export type PricingResult = {
   platformFixedPerPiece: number
   chargesPct: number
   breakEvenPrice: number
+  /** Preço calculado pela margem desejada. */
   suggestedPrice: number
+  /** Preço que vale: o manual, se informado, senão o sugerido. */
+  salePrice: number
+  isManualPrice: boolean
   profitPerPiece: number
   effectiveMarginPct: number
   lotCost: number
@@ -158,6 +166,12 @@ export function pickPricingDefaults(inputs: PricingInputs): PricingDefaults {
 }
 
 const positive = (value: number) => (Number.isFinite(value) && value > 0 ? value : 0)
+
+/** Custo de um item da lista por peça: quantidade × custo, menos o desconto (%). */
+export function lineItemCost(item: LineItem) {
+  const discount = Math.min(positive(item.discountPct ?? 0), 100)
+  return positive(item.quantity) * positive(item.unitCost) * (1 - discount / 100)
+}
 /** Acima disso o fator 1/(1 − falha) explode; o mesmo teto vale nos padrões. */
 const MAX_FAILURE_PCT = PRICING_DEFAULT_LIMITS.failurePct
 const clampPct = (value: number) => Math.min(Math.max(Number.isFinite(value) ? value : 0, 0), 100)
@@ -183,14 +197,8 @@ export function computePricing(inputs: PricingInputs): PricingResult {
     ((positive(inputs.prepMinutes) / pieces + positive(inputs.finishMinutes) + positive(inputs.packingMinutes)) /
       60) *
     positive(inputs.laborRate)
-  const aggregateCost = inputs.aggregates.reduce(
-    (sum, item) => sum + positive(item.quantity) * positive(item.unitCost),
-    0,
-  )
-  const finishingCost = inputs.finishing.reduce(
-    (sum, item) => sum + positive(item.quantity) * positive(item.unitCost),
-    0,
-  )
+  const aggregateCost = inputs.aggregates.reduce((sum, item) => sum + lineItemCost(item), 0)
+  const finishingCost = inputs.finishing.reduce((sum, item) => sum + lineItemCost(item), 0)
   const shipping = positive(inputs.shippingPerPiece)
   // Refugo: uma impressão que falha perde material, energia e hora de máquina,
   // mas nunca chega a ser acabada, embalada ou enviada. Com taxa de falha f,
@@ -215,17 +223,21 @@ export function computePricing(inputs: PricingInputs): PricingResult {
   const marginPct = Math.max(Number.isFinite(inputs.marginPct) ? inputs.marginPct : 0, 0)
   const breakEvenDenominator = 1 - chargesPct / 100
   const denominator = breakEvenDenominator - marginPct / 100
-  const invalidPct = denominator <= 0.01
+  // Preço manual: a margem deixa de ser entrada e passa a ser resultado.
+  const manualPrice = positive(inputs.manualPrice ?? 0)
+  const isManualPrice = manualPrice > 0
+  const invalidPct = !isManualPrice && denominator <= 0.01
   const breakEvenPrice =
     breakEvenDenominator <= 0.01 ? 0 : (costPerPiece + platformFixedPerPiece) / breakEvenDenominator
-  const rawPrice = invalidPct ? 0 : (costPerPiece + platformFixedPerPiece) / denominator
+  const rawPrice = denominator <= 0.01 ? 0 : (costPerPiece + platformFixedPerPiece) / denominator
   // Fecha os centavos antes de subir para o próximo R$ 0,50: sem isso, um
   // preço exato como 10 vira 10,000000000000002 no ponto flutuante e sobe a 10,50.
   const suggestedPrice =
     inputs.roundPrice && rawPrice > 0 ? Math.ceil(Math.round(rawPrice * 100) / 50) / 2 : rawPrice
-  const charges = (suggestedPrice * chargesPct) / 100 + platformFixedPerPiece
-  const profitPerPiece = suggestedPrice - charges - costPerPiece
-  const effectiveMarginPct = suggestedPrice > 0 ? (profitPerPiece / suggestedPrice) * 100 : 0
+  const salePrice = isManualPrice ? manualPrice : suggestedPrice
+  const charges = (salePrice * chargesPct) / 100 + platformFixedPerPiece
+  const profitPerPiece = salePrice - charges - costPerPiece
+  const effectiveMarginPct = salePrice > 0 ? (profitPerPiece / salePrice) * 100 : 0
 
   const lines: CostLine[] = [
     { key: 'material', label: 'Material', value: material },
@@ -252,10 +264,12 @@ export function computePricing(inputs: PricingInputs): PricingResult {
     chargesPct,
     breakEvenPrice,
     suggestedPrice,
+    salePrice,
+    isManualPrice,
     profitPerPiece,
     effectiveMarginPct,
     lotCost: costPerPiece * pieces,
-    lotRevenue: suggestedPrice * pieces,
+    lotRevenue: salePrice * pieces,
     lotProfit: profitPerPiece * pieces,
     invalidPct,
   }
@@ -575,7 +589,10 @@ export function LineItemsEditor({
 }) {
   const update = (id: string, patch: Partial<LineItem>) =>
     onChange(items.map((item) => (item.id === id ? { ...item, ...patch } : item)))
-  const total = items.reduce((sum, item) => sum + positive(item.quantity) * positive(item.unitCost), 0)
+  const total = items.reduce((sum, item) => sum + lineItemCost(item), 0)
+  // Desconto por item só na calculadora (com Estoque); os padrões de custo não guardam desconto.
+  const withDiscount = Boolean(stock)
+  const stockById = new Map((stock ?? []).map((material) => [material.id, material] as const))
   const linkedIds = new Set(
     items.map((item) => item.materialId).filter((id): id is string => Boolean(id)),
   )
@@ -591,17 +608,45 @@ export function LineItemsEditor({
         <em>{brl(total)} / peça</em>
       </div>
       <p className="calc-hint">{hint}</p>
+      {withDiscount && items.length > 0 && (
+        <div className="calc-item-row calc-item-cols has-disc" aria-hidden="true">
+          <span>Item</span>
+          <span>Qtd</span>
+          <span>Custo un.</span>
+          <span>Desc. %</span>
+          <span />
+        </div>
+      )}
       {items.map((item) => {
         // Item livre com o mesmo nome de um item do Estoque: oferece o vínculo.
         const match =
           stock && !item.materialId ? stockByName.get(normalizeText(item.name)) : undefined
         const linkable = match && !linkedIds.has(match.id) ? match : null
+        // Custo editado à mão num item do Estoque: mostra e permite voltar ao custo do Estoque.
+        const stockCost = item.materialId ? stockById.get(item.materialId)?.costPerUnit : undefined
+        const costEdited =
+          stockCost !== undefined && Math.abs(positive(item.unitCost) - stockCost) >= 0.005
         return (
-          <div className="calc-item-row" key={item.id}>
+          <div className={`calc-item-row${withDiscount ? ' has-disc' : ''}`} key={item.id}>
             {item.materialId ? (
-              <span className="calc-item-static" title={`${item.name} · vinculado ao Estoque`}>
-                {item.name}
-                {item.unit && <small> · {item.unit}</small>}
+              <span className="calc-item-free">
+                <span
+                  className={`calc-item-static${costEdited ? ' is-edited' : ''}`}
+                  title={`${item.name} · vinculado ao Estoque`}
+                >
+                  {item.name}
+                  {item.unit && <small> · {item.unit}</small>}
+                </span>
+                {costEdited && (
+                  <button
+                    type="button"
+                    className="calc-item-link"
+                    title={`Custo do Estoque: ${brl(stockCost ?? 0)}. Clique para voltar a ele.`}
+                    onClick={() => update(item.id, { unitCost: stockCost })}
+                  >
+                    restaurar
+                  </button>
+                )}
               </span>
             ) : (
               <span className="calc-item-free">
@@ -641,17 +686,21 @@ export function LineItemsEditor({
               onChange={(value) => update(item.id, { quantity: value })}
               ariaLabel="Quantidade"
             />
-            {item.materialId ? (
-              <span className="calc-item-static calc-item-static-cost" title="Custo atual do Estoque">
-                {brl(item.unitCost)}
-              </span>
-            ) : (
+            <DraftNumberInput
+              className={`calc-item-cost${costEdited ? ' is-edited' : ''}`}
+              value={item.unitCost}
+              onChange={(value) => update(item.id, { unitCost: value })}
+              decimals={2}
+              ariaLabel="Custo unitário"
+            />
+            {withDiscount && (
               <DraftNumberInput
-                className="calc-item-cost"
-                value={item.unitCost}
-                onChange={(value) => update(item.id, { unitCost: value })}
-                decimals={2}
-                ariaLabel="Custo unitário"
+                className="calc-item-disc"
+                value={item.discountPct ?? 0}
+                onChange={(value) =>
+                  update(item.id, { discountPct: Math.min(Math.max(value, 0), 100) })
+                }
+                ariaLabel="Desconto em %"
               />
             )}
             <button
@@ -732,10 +781,12 @@ export function PricingCalculator({
   const [focusedSegment, setFocusedSegment] = useState<string | null>(null)
 
   const result = useMemo(() => computePricing(inputs), [inputs])
+  // Com preço manual, o slider mostra a margem que esse preço entrega.
+  const sliderMargin = result.isManualPrice ? result.effectiveMarginPct : inputs.marginPct
 
   // The price is split into every cost line, the sale charges and the final
   // net profit — the same numbers the breakdown below lists.
-  const stackTotal = Math.max(result.suggestedPrice, 0)
+  const stackTotal = Math.max(result.salePrice, 0)
   const stackSegments = useMemo(() => {
     const palette = [
       '#7d7bf0',
@@ -1031,8 +1082,9 @@ export function PricingCalculator({
             stock={aggregateMaterials}
           />
           <p className="calc-hint calc-stock-note">
-            Itens do Estoque ficam com nome e custo travados e dão baixa ao concluir o job. Item
-            livre entra só no custo, e o salvamento pede sua confirmação.
+            Itens do Estoque ficam com o nome travado e dão baixa ao concluir o job; o custo vem
+            do Estoque, mas pode ser editado só para este cálculo. O desconto (%) vale por item.
+            Item livre entra só no custo, e o salvamento pede sua confirmação.
           </p>
         </section>
 
@@ -1125,33 +1177,71 @@ export function PricingCalculator({
 
       <aside className="calc-summary" aria-label="Resumo da precificação">
         <div className="calc-summary-head">
-          <span className="kicker">Preço sugerido</span>
-          <strong className="calc-price">{brl(result.suggestedPrice)}</strong>
+          <span className="kicker">{result.isManualPrice ? 'Preço de venda (manual)' : 'Preço sugerido'}</span>
+          <strong className="calc-price">{brl(result.salePrice)}</strong>
           <span className={`calc-margin ${result.profitPerPiece < 0 ? 'neg' : ''}`}>
             lucro {brl(result.profitPerPiece)} / peça · margem {result.effectiveMarginPct.toFixed(1)}%
           </span>
+          {result.isManualPrice && (
+            <span className="calc-margin calc-suggested-ref">
+              sugerido pela margem de {inputs.marginPct.toFixed(1).replace('.', ',')}%:{' '}
+              {result.suggestedPrice > 0 ? brl(result.suggestedPrice) : '—'}
+            </span>
+          )}
+        </div>
+
+        <div className="calc-manual-price">
+          <NumberField
+            label="Preço de venda manual (opcional)"
+            value={inputs.manualPrice ?? 0}
+            onChange={(value) => set('manualPrice', Math.max(value, 0))}
+            suffix="R$/peça"
+          />
+          {result.isManualPrice && (
+            <button type="button" className="tiny-btn" onClick={() => set('manualPrice', 0)}>
+              Usar o sugerido
+            </button>
+          )}
         </div>
 
         <label className="calc-slider">
           <span>
-            Margem de lucro desejada
-            <em>{inputs.marginPct.toFixed(1).replace('.', ',')}%</em>
+            {result.isManualPrice ? 'Margem com o preço manual' : 'Margem de lucro desejada'}
+            <em>{sliderMargin.toFixed(1).replace('.', ',')}%</em>
           </span>
           <input
             type="range"
             min={0}
             max={85}
             step={0.5}
-            value={Math.min(Math.max(inputs.marginPct, 0), 85)}
+            value={Math.min(Math.max(sliderMargin, 0), 85)}
             style={
               {
-                '--pct': `${(Math.min(Math.max(inputs.marginPct, 0), 85) / 85) * 100}%`,
+                '--pct': `${(Math.min(Math.max(sliderMargin, 0), 85) / 85) * 100}%`,
               } as CSSProperties
             }
             aria-label="Margem de lucro desejada"
-            onChange={(event) => set('marginPct', Number(event.target.value))}
+            title={
+              result.isManualPrice
+                ? 'Mover a margem descarta o preço manual e volta ao preço sugerido'
+                : undefined
+            }
+            onChange={(event) =>
+              setInputs((previous) => ({
+                ...previous,
+                marginPct: Number(event.target.value),
+                manualPrice: 0,
+              }))
+            }
           />
         </label>
+
+        {result.isManualPrice && result.salePrice < result.breakEvenPrice && (
+          <p className="calc-alert">
+            O preço manual está abaixo do equilíbrio ({brl(result.breakEvenPrice)}): cada peça dá
+            prejuízo.
+          </p>
+        )}
 
         {result.invalidPct && (
           <p className="calc-alert">
@@ -1178,12 +1268,12 @@ export function PricingCalculator({
         <div className="calc-stack-block">
           <div className="calc-lines-head">
             <span>Composição do preço</span>
-            <em>{brl(result.suggestedPrice)}</em>
+            <em>{brl(result.salePrice)}</em>
           </div>
           <div
             className="calc-stack"
             role="group"
-            aria-label={`Custos, taxas e lucro somando ${brl(result.suggestedPrice)}`}
+            aria-label={`Custos, taxas e lucro somando ${brl(result.salePrice)}`}
           >
             {stackSegments.map((segment) => (
               <button

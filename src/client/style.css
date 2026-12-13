@@ -5496,3 +5496,109 @@ select.filter-pill {
   width: 24px;
   height: 24px;
 }
+
+/* Calculadora: custo editável e desconto (%) por item; preço de venda manual. */
+.calc-item-row.has-disc {
+  grid-template-columns: minmax(0, 1fr) 52px 76px 52px 26px;
+}
+
+.calc-item-cols {
+  margin-top: 4px;
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.calc-item-cols span:not(:first-child) {
+  text-align: right;
+}
+
+.calc-item-free .calc-item-static {
+  flex: 1;
+}
+
+.calc-item-free .calc-item-static.is-edited {
+  padding-right: 64px;
+}
+
+.calc-item-row input.is-edited {
+  border-color: var(--accent-line);
+}
+
+.calc-manual-price {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.calc-manual-price .calc-field {
+  flex: 1;
+}
+
+.calc-suggested-ref {
+  opacity: 0.8;
+}
+
+/* Orçamento: desconto (%) por item no editor, na lista e no documento. */
+.quote-items .quote-item-row.has-disc {
+  grid-template-columns: 120px minmax(0, 1fr) 50px 72px 52px 26px;
+  gap: 6px;
+  padding: 0;
+}
+
+.quote-items .quote-edit-cols {
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.quote-items .quote-edit-cols span:nth-child(n + 3) {
+  text-align: right;
+}
+
+.quote-items-total {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+}
+
+.quote-items-total small {
+  color: var(--muted);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.quote-item-discount {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--indigo-soft);
+  color: var(--indigo);
+  font-size: 9.5px;
+  font-weight: 600;
+}
+
+.doc-discount {
+  color: #6b6b80;
+  font-size: 0.85em;
+}
+
+.doc-subtotal td {
+  font-weight: 500;
+  color: #6b6b80;
+}
+
+@media (max-width: 720px) {
+  .quote-items .quote-item-row.has-disc {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 50px 26px;
+  }
+  .quote-items .quote-edit-cols {
+    display: none;
+  }
+}

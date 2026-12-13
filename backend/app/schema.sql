@@ -487,6 +487,7 @@ CREATE TABLE IF NOT EXISTS quote_items (
     quantity REAL NOT NULL DEFAULT 1,
     unit_price REAL NOT NULL DEFAULT 0,
     total REAL NOT NULL DEFAULT 0,
+    discount_pct REAL NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   );

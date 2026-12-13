@@ -253,6 +253,13 @@ MIGRATIONS = [
         "ALTER TABLE quote_items ADD COLUMN from_stock REAL NOT NULL DEFAULT 0",
         [],
     ),
+    # Desconto por item do orçamento, em % (total = qtd × unitário × (1 − desc/100)).
+    (
+        "quote_items",
+        "discount_pct",
+        "ALTER TABLE quote_items ADD COLUMN discount_pct REAL NOT NULL DEFAULT 0",
+        [],
+    ),
     # Mercado Livre: de qual pedido/anúncio o job veio (vínculo feito depois aplica a ficha).
     ("print_jobs", "ml_order_id", "ALTER TABLE print_jobs ADD COLUMN ml_order_id TEXT", []),
     ("print_jobs", "ml_item_id", "ALTER TABLE print_jobs ADD COLUMN ml_item_id TEXT", []),

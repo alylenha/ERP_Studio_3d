@@ -145,3 +145,44 @@ test('impostos + taxas + margem ≥ 100% não gera preço', () => {
   expect(result.invalidPct).toBe(true)
   expect(result.suggestedPrice).toBe(0)
 })
+
+test('desconto por item: % sobre quantidade × custo, limitado a 0–100%', () => {
+  // agregado 2 × R$ 5,00 com 10% = 9,00 · acabamento 1 × R$ 4,00 com 150% (vira 100%) = 0
+  const result = computePricing({
+    ...zero,
+    aggregates: [{ id: 'a', name: 'Ímã', quantity: 2, unitCost: 5, materialId: 'm1', discountPct: 10 }],
+    finishing: [{ id: 'f', name: 'Caixa', quantity: 1, unitCost: 4, discountPct: 150 }],
+  })
+  expect(line({ ...zero, aggregates: [{ id: 'a', name: 'Ímã', quantity: 2, unitCost: 5, discountPct: 10 }] }, 'aggregates')).toBeCloseTo(9, 9)
+  expect(result.costPerPiece).toBeCloseTo(9, 9)
+  // sem desconto informado, nada muda
+  expect(
+    computePricing({ ...zero, aggregates: [{ id: 'a', name: 'Ímã', quantity: 2, unitCost: 5 }] }).costPerPiece,
+  ).toBeCloseTo(10, 9)
+})
+
+test('preço manual: substitui o sugerido e a margem é recalculada a partir dele', () => {
+  // custo 10 · taxas 20% · preço manual 20 → taxas 4 · lucro 6 · margem 30%
+  const base = { ...zero, materialPerPiece: 10, taxPct: 20, marginPct: 40, roundPrice: true }
+  const result = computePricing({ ...base, manualPrice: 20 })
+  expect(result.isManualPrice).toBe(true)
+  expect(result.salePrice).toBe(20)
+  expect(result.suggestedPrice).toBe(25) // 10 ÷ (1 − 0,2 − 0,4)
+  expect(result.profitPerPiece).toBeCloseTo(6, 9)
+  expect(result.effectiveMarginPct).toBeCloseTo(30, 9)
+  expect(result.lotRevenue).toBe(20)
+  // preço manual zerado volta ao sugerido
+  const auto = computePricing({ ...base, manualPrice: 0 })
+  expect(auto.isManualPrice).toBe(false)
+  expect(auto.salePrice).toBe(auto.suggestedPrice)
+})
+
+test('preço manual vale mesmo quando a margem desejada torna o sugerido impossível', () => {
+  // taxas 20% + margem 85% > 100%: sem preço manual é inválido; com R$ 50 dá lucro 50 − 10 − 10 = 30
+  const base = { ...zero, materialPerPiece: 10, taxPct: 20, marginPct: 85 }
+  expect(computePricing(base).invalidPct).toBe(true)
+  const result = computePricing({ ...base, manualPrice: 50 })
+  expect(result.invalidPct).toBe(false)
+  expect(result.profitPerPiece).toBeCloseTo(30, 9)
+  expect(result.effectiveMarginPct).toBeCloseTo(60, 9)
+})
