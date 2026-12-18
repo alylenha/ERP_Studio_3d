@@ -14,7 +14,7 @@
         powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1
 
 .PARAMETER Port
-    Porta HTTP (padrão 3000). Ignorada se o `.env` já definir APP_PORT.
+    Porta HTTP (padrão 5001). Ignorada se o `.env` já definir APP_PORT.
 
 .PARAMETER HostAddress
     Endereço de escuta (padrão 0.0.0.0 = rede local).
@@ -36,7 +36,7 @@
 #>
 [CmdletBinding()]
 param(
-    [int]$Port = 3000,
+    [int]$Port = 5001,
     [string]$HostAddress = '0.0.0.0',
     [switch]$NoPassword,
     [switch]$NoFirewall,

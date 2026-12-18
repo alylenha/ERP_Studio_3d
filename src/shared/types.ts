@@ -304,8 +304,12 @@ export type MaterialLot = {
   unitCost: number
   purchasedAt: number
   notes: string | null
-  /** ordered = pedido aguardando chegada (fora do estoque); received; cancelled. */
-  status: 'ordered' | 'received' | 'cancelled'
+  /**
+   * ordered = pedido aguardando chegada (fora do estoque); received = ativo;
+   * depleted = esgotado (lote único: zerou, fica só no histórico); cancelled.
+   */
+  status: 'ordered' | 'received' | 'depleted' | 'cancelled'
+  depletedAt?: number | null
   expectedAt: number | null
   receivedAt: number | null
   payableId: string | null
@@ -316,6 +320,23 @@ export type MaterialLot = {
   updatedAt: number
 }
 export type PayableStatus = 'open' | 'paid' | 'cancelled'
+/** Ajuste de saldo do estoque, com motivo (trilha de auditoria). */
+export type StockAdjustment = {
+  id: string
+  materialId: string | null
+  materialName: string | null
+  materialLotId: string | null
+  lotCode: string | null
+  unit: string | null
+  quantityBefore: number
+  quantityAfter: number
+  delta: number
+  reason: string
+  reasonLabel: string
+  notes: string | null
+  unitCost: number
+  createdAt: number
+}
 /** Conta a pagar: só vira saída no caixa quando é paga. */
 export type Payable = {
   id: string

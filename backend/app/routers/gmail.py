@@ -22,7 +22,7 @@ router = APIRouter()
 
 def _default_redirect(request: Request) -> str:
     # O Google só aceita http:// para localhost: o navegador precisa estar no PC do ERP.
-    port = request.url.port or 3000
+    port = request.url.port or 5001
     return f"http://localhost:{port}/api/gmail/callback"
 
 

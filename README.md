@@ -103,7 +103,7 @@ powershell -ExecutionPolicy Bypass -File scripts\uninstall-windows.ps1
 ### Linux
 
 ```sh
-sudo bash deploy/install-linux.sh 3000
+sudo bash deploy/install-linux.sh 5001
 ```
 
 O script prepara o venv, gera o build, cria o `.env`, instala o serviço
@@ -147,8 +147,8 @@ Administrador para poder encerrá-lo.
 
 ## Acesso e segurança
 
-- **Nesta máquina:** `http://127.0.0.1:3000`
-- **Na rede local:** `http://<IP-da-máquina>:3000`
+- **Nesta máquina:** `http://127.0.0.1:5001`
+- **Na rede local:** `http://<IP-da-máquina>:5001`
 
 A porta é liberada apenas nos perfis **Privado/Domínio** do firewall. Se o
 Windows classificar a rede como "Pública", o acesso externo continuará
@@ -180,7 +180,7 @@ ambiente do sistema têm prioridade sobre o arquivo.
 | Variável | Padrão | Descrição |
 | --- | --- | --- |
 | `APP_HOST` | `0.0.0.0` | endereço de escuta (`127.0.0.1` = só local) |
-| `APP_PORT` | `3000` | porta HTTP |
+| `APP_PORT` | `5001` | porta HTTP |
 | `APP_DB` | `backend/data/app.db` | caminho do SQLite (relativo à raiz) |
 | `APP_AUTH_USER` | `filamenta` | usuário do HTTP Basic |
 | `APP_AUTH_PASSWORD` | vazio | senha do HTTP Basic (vazio = sem senha) |
@@ -259,7 +259,7 @@ existentes mantêm os dados.
 Verificação rápida de saúde:
 
 ```sh
-curl http://127.0.0.1:3000/api/health     # {"ok":true}
+curl http://127.0.0.1:5001/api/health     # {"ok":true}
 ```
 
 ---

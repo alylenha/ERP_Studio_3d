@@ -367,6 +367,26 @@ CREATE TABLE IF NOT EXISTS material_lots (
     updated_at INTEGER NOT NULL
   );
 
+-- Ajuste de saldo do estoque (contagem, pesagem do rolo, perda, fim do rolo).
+-- Cada linha é um registro de auditoria: o saldo antes, o depois e o motivo.
+-- material_lot_id vazio = ajuste no estoque sem lote do material.
+CREATE TABLE IF NOT EXISTS stock_adjustments (
+    id TEXT PRIMARY KEY,
+    owner_sub TEXT NOT NULL,
+    material_id TEXT,
+    material_lot_id TEXT,
+    quantity_before REAL NOT NULL DEFAULT 0,
+    quantity_after REAL NOT NULL DEFAULT 0,
+    delta REAL NOT NULL DEFAULT 0,
+    reason TEXT NOT NULL,
+    notes TEXT,
+    unit_cost REAL NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+  );
+
+CREATE INDEX IF NOT EXISTS stock_adjustments_material
+  ON stock_adjustments(owner_sub, material_id, created_at DESC);
+
 -- Contas a pagar: compromisso com fornecedor. Só vira saída no caixa
 -- (cash_movements) quando é marcada como paga.
 CREATE TABLE IF NOT EXISTS payables (

@@ -4,7 +4,7 @@
 
 .DESCRIPTION
     Depois de rodar, abra no navegador:
-        http://erp.patoboia.local:3000
+        http://erp.patoboia.local:5001
         http://openwa.patoboia.local:2785
     Não mexe em firewall, roteador nem portas. Faz backup do hosts antes de gravar.
     Pede permissão de administrador (UAC) porque o hosts é protegido pelo Windows.
@@ -115,7 +115,7 @@ Write-Host "Hosts atualizado: $($listaNomes -join ', ') -> $Ip" -ForegroundColor
 
 # --- teste -----------------------------------------------------------------
 $testes = @(
-    @{ Nome = 'ERP';    Url = 'http://erp.patoboia.local:3000/api/health' },
+    @{ Nome = 'ERP';    Url = 'http://erp.patoboia.local:5001/api/health' },
     @{ Nome = 'OpenWA'; Url = 'http://openwa.patoboia.local:2785/api/health' }
 )
 foreach ($t in $testes) {

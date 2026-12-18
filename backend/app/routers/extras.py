@@ -502,7 +502,9 @@ async def update_material(
             text(body.get("name")) or existing["name"],
             category,
             unit,
-            number("current_stock", "current_stock", 0.0),
+            # Saldo não muda pela edição do cadastro: só por compra, baixa
+            # ou ajuste com motivo (POST /api/materials/{id}/adjust).
+            existing["current_stock"],
             number("minimum_stock", "minimum_stock", 0.0),
             number("maximum_stock", "maximum_stock"),
             (

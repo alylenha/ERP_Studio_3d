@@ -172,10 +172,10 @@ no pacote, então em geral não precisa ler o QR Code de novo.
 
 ## 6. Conferir
 
-1. Abra no navegador: `http://localhost:3000/api/health`
-   (troque 3000 pela `APP_PORT` do `.env`). Deve aparecer `{"ok":true}`.
+1. Abra no navegador: `http://localhost:5001/api/health`
+   (troque 5001 pela `APP_PORT` do `.env`). Deve aparecer `{"ok":true}`.
    Esse endereço não pede senha.
-2. Abra `http://localhost:3000`, entre com o usuário/senha do `.env`
+2. Abra `http://localhost:5001`, entre com o usuário/senha do `.env`
    (`APP_AUTH_USER` / `APP_AUTH_PASSWORD`) e confira alguns orçamentos,
    jobs e o estoque.
 3. Se algo falhar, veja `logs\server.log` e `logs\server.err.log`.

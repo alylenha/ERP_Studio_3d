@@ -1,0 +1,64 @@
+/* Ajuste de saldo e histórico de ajustes. Só tokens de tema. */
+
+.stock-adjust-modal {
+  width: min(480px, calc(100vw - 32px));
+}
+
+.stock-adjust-modal select {
+  width: 100%;
+}
+
+.stock-adjust-delta {
+  margin: 4px 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.stock-adjust-delta.out,
+.stock-adjust-log .out {
+  color: var(--warn-ink, var(--ink));
+}
+
+.stock-adjust-delta.in,
+.stock-adjust-log .in {
+  color: var(--ink);
+}
+
+.stock-adjust-log {
+  margin: 12px 0;
+}
+
+.stock-adjust-log ul {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.stock-adjust-log li {
+  display: grid;
+  grid-template-columns: auto auto 1fr auto;
+  gap: 4px 10px;
+  align-items: baseline;
+  font-size: 11.5px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: var(--fill-2);
+  color: var(--ink);
+}
+
+.stock-adjust-log li small {
+  color: var(--ink-2, var(--ink));
+  overflow-wrap: anywhere;
+}
+
+.stock-adjust-log li em {
+  font-style: normal;
+  white-space: nowrap;
+}
+
+.lot-filter-toggle {
+  font-size: 11px;
+}

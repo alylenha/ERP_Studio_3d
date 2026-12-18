@@ -82,6 +82,7 @@ import { WhatsAppComposer } from './whatsapp-settings'
 import { JobCancelModal, JobChangeLog, JobEditModal, isCancelledJob } from './job-changes'
 import { FinishedStockBoard, QuoteItemStockLine, stockForQuote } from './finished-stock'
 import { MercadoLivreStrip } from './mercadolivre'
+import { StockAdjustModal, StockAdjustmentLog, type AdjustTarget } from './stock-adjust'
 import patoboiaWordmark from './brand/patoboia-wordmark.png'
 import patoboiaPato from './brand/patoboia-pato.png'
 import './style.css'
@@ -1052,7 +1053,11 @@ function CreateModal({
             <Icon name="close" size={15} />
           </button>
         </div>
-        {config.fields.filter((field) => !field.visible || field.visible(values)).map((field) => {
+        {config.fields
+          .filter((field) => !field.visible || field.visible(values))
+          // Campos escondidos na edição (ex.: saldo, que só muda por ajuste com motivo).
+          .filter((field) => !(initialValues?.__hide ?? '').split(',').includes(field.key))
+          .map((field) => {
           const options = optionsFor(field)
           const selectedMaterial =
             configKey === 'material-lot' || configKey === 'supply-usage'
@@ -1305,6 +1310,7 @@ function SettleModal({
 const LOT_STATUS: Record<MaterialLot['status'], { label: string; tone: string }> = {
   ordered: { label: 'Aguardando chegada', tone: 'unpaid' },
   received: { label: 'Recebido', tone: 'paid' },
+  depleted: { label: 'Esgotado', tone: 'overdue' },
   cancelled: { label: 'Cancelado', tone: 'overdue' },
 }
 
@@ -2614,6 +2620,9 @@ function App() {
   const [selectedPayableId, setSelectedPayableId] = useState<string | null>(null)
   const [payingPayable, setPayingPayable] = useState<Payable | null>(null)
   const [receivingLot, setReceivingLot] = useState<MaterialLot | null>(null)
+  const [adjusting, setAdjusting] = useState<AdjustTarget | null>(null)
+  const [adjustVersion, setAdjustVersion] = useState(0)
+  const [showDepletedLots, setShowDepletedLots] = useState(false)
   const [cancellingLot, setCancellingLot] = useState<MaterialLot | null>(null)
   const [pendingDelete, setPendingDelete] = useState<DeleteTarget | null>(null)
   const [addingItem, setAddingItem] = useState(false)
@@ -3907,7 +3916,6 @@ function App() {
         brand: values.brand?.trim() || null,
         spec: values.spec?.trim() || null,
         unit: values.unit?.trim() || editingSupply.unit,
-        current_stock: numberOr(values.current_stock, 0),
         minimum_stock: numberOr(values.minimum_stock, 0),
         cost_per_unit: numberOr(values.cost_per_unit, 0),
         supplier: values.supplier?.trim() || null,
@@ -4539,7 +4547,12 @@ function App() {
   useEffect(() => {
     setQuoteActionsOpen(false)
   }, [activeQuote?.id])
-  const activeLot = materialLots.find((lot) => lot.id === selectedLotId) ?? materialLots[0] ?? null
+  // Lote único: esgotado sai da lista ativa e fica só no histórico.
+  const depletedLots = materialLots.filter((lot) => lot.status === 'depleted')
+  const visibleLots = showDepletedLots
+    ? materialLots
+    : materialLots.filter((lot) => lot.status !== 'depleted')
+  const activeLot = materialLots.find((lot) => lot.id === selectedLotId) ?? visibleLots[0] ?? null
   const orderedLots = materialLots.filter((lot) => lot.status === 'ordered')
   const openPayables = payables.filter((payable) => payable.status === 'open')
   const overduePayables = openPayables.filter(
@@ -7575,6 +7588,7 @@ function App() {
                         </span>
                       </div>
                     </div>
+                    <StockAdjustmentLog materialId={activeMaterial.id} version={adjustVersion} />
                     <div className="detail-foot">
                       <div className="foot-values">
                         <span>
@@ -7592,6 +7606,14 @@ function App() {
                           onClick={() => openCreate('material-lot', { material_id: activeMaterial.id })}
                         >
                           Lançar compra
+                        </button>
+                        <button
+                          className="tiny-btn"
+                          onClick={() =>
+                            setAdjusting({ kind: 'material', material: activeMaterial, lots: materialLots })
+                          }
+                        >
+                          Ajustar saldo
                         </button>
                         <button className="pay-btn" onClick={() => openCreate('inventory')}>
                           Novo filamento
@@ -7650,11 +7672,21 @@ function App() {
                   <section className="list-panel" aria-label="Lotes de compra">
                     <div className="list-head">
                       <h3>Lotes de compra</h3>
-                      <span>{materialLots.length}</span>
+                      <span>{visibleLots.length}</span>
+                      {depletedLots.length > 0 && (
+                        <button
+                          className="ghost-light lot-filter-toggle"
+                          onClick={() => setShowDepletedLots((value) => !value)}
+                        >
+                          {showDepletedLots
+                            ? 'Ocultar esgotados'
+                            : `Mostrar esgotados (${depletedLots.length})`}
+                        </button>
+                      )}
                     </div>
-                    {materialLots.length ? (
+                    {visibleLots.length ? (
                       <ul className="rows">
-                        {materialLots.map((lot) => (
+                        {visibleLots.map((lot) => (
                           <li key={lot.id}>
                             <button
                               className={`row ${activeLot?.id === lot.id ? 'selected' : ''}`}
@@ -7669,7 +7701,9 @@ function App() {
                                     ? `${lot.remainingQuantity} de ${lot.quantity} ${lot.unit}`
                                     : lot.status === 'ordered'
                                       ? `${lot.quantity} ${lot.unit} · chega ${dateLabel(lot.expectedAt)}`
-                                      : `${lot.quantity} ${lot.unit} · cancelado`}
+                                      : lot.status === 'depleted'
+                                        ? `${lot.quantity} ${lot.unit} · esgotado ${dateLabel(lot.depletedAt ?? lot.updatedAt)}`
+                                        : `${lot.quantity} ${lot.unit} · cancelado`}
                                 </small>
                               </span>
                               {lot.status === 'received' ? (
@@ -7765,12 +7799,15 @@ function App() {
                             ? `Aguardando chegada${activeLot.expectedAt ? ` (previsão ${dateLabel(activeLot.expectedAt)})` : ''}: ainda não soma no estoque. `
                             : activeLot.status === 'cancelled'
                               ? 'Pedido cancelado: não entrou no estoque. '
+                              : activeLot.status === 'depleted'
+                                ? `Esgotado em ${dateLabel(activeLot.depletedAt ?? activeLot.updatedAt)}: lote encerrado, não volta a ser usado e fica só no histórico de compras e impressões. `
                               : activeLot.receivedAt
                                 ? `Recebido em ${dateLabel(activeLot.receivedAt)}. `
                                 : ''}
                           Financeiro: {lotFinanceLabel(activeLot)}.
                         </p>
                         {activeLot.notes && <p className="calc-hint">{activeLot.notes}</p>}
+                        <StockAdjustmentLog lotId={activeLot.id} version={adjustVersion} />
                         <div className="detail-foot">
                           <div className="foot-values">
                             <span>
@@ -7800,9 +7837,30 @@ function App() {
                                 </button>
                               </>
                             ) : (
-                              <button className="pay-btn" onClick={() => openCreate('material-lot')}>
-                                Nova compra
-                              </button>
+                              <>
+                                {activeLot.status === 'received' && (
+                                  <>
+                                    <button
+                                      className="tiny-btn"
+                                      onClick={() => setAdjusting({ kind: 'lot', lot: activeLot })}
+                                    >
+                                      Ajustar saldo
+                                    </button>
+                                    <button
+                                      className="ghost"
+                                      title="O rolo acabou: zera o lote, que fica esgotado no histórico"
+                                      onClick={() =>
+                                        setAdjusting({ kind: 'lot', lot: activeLot, close: true })
+                                      }
+                                    >
+                                      Encerrar lote
+                                    </button>
+                                  </>
+                                )}
+                                <button className="pay-btn" onClick={() => openCreate('material-lot')}>
+                                  Nova compra
+                                </button>
+                              </>
                             )}
                             {activeLot.payableId && (
                               <button
@@ -8372,6 +8430,7 @@ function App() {
                             </span>
                           </div>
                         </div>
+                        <StockAdjustmentLog materialId={activeSupply.id} version={adjustVersion} />
                         <div className="supply-usages">
                           <h4>Últimos usos</h4>
                           {activeSupplyUsages.length ? (
@@ -8417,6 +8476,14 @@ function App() {
                             </button>
                             <button className="tiny-btn" onClick={() => editSupply(activeSupply)}>
                               Editar
+                            </button>
+                            <button
+                              className="tiny-btn"
+                              onClick={() =>
+                                setAdjusting({ kind: 'material', material: activeSupply, lots: materialLots })
+                              }
+                            >
+                              Ajustar saldo
                             </button>
                             <button
                               className="pay-btn"
@@ -8672,6 +8739,14 @@ function App() {
                             >
                               Lançar compra
                             </button>
+                            <button
+                              className="tiny-btn"
+                              onClick={() =>
+                                setAdjusting({ kind: 'material', material: activeAggregate, lots: materialLots })
+                              }
+                            >
+                              Ajustar saldo
+                            </button>
                             <button className="pay-btn" onClick={() => openCreate('aggregate')}>
                               Novo agregado
                             </button>
@@ -8727,6 +8802,18 @@ function App() {
           hint={`Retroceder apaga o andamento registrado desta etapa. Escreva "${BACKWARD_STAGE_CONFIRMATION}" para confirmar.`}
           onClose={() => setStageMove(null)}
           onConfirm={() => moveJob(stageMove.job, stageMove.stage, BACKWARD_STAGE_CONFIRMATION)}
+        />
+      )}
+
+      {adjusting && (
+        <StockAdjustModal
+          target={adjusting}
+          onClose={() => setAdjusting(null)}
+          onSaved={async (message) => {
+            setNotice(message)
+            setAdjustVersion((value) => value + 1)
+            await loadAll()
+          }}
         />
       )}
 
@@ -8904,7 +8991,8 @@ function App() {
                   brand: editingSupply.brand ?? '',
                   spec: editingSupply.spec ?? '',
                   unit: editingSupply.unit,
-                  current_stock: String(editingSupply.currentStock),
+                  // Saldo não se edita aqui: use "Ajustar saldo" (fica registrado com motivo).
+                  __hide: 'current_stock',
                   minimum_stock: String(editingSupply.minimumStock),
                   cost_per_unit: String(editingSupply.costPerUnit),
                   supplier: editingSupply.supplier ?? '',

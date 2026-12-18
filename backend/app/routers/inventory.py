@@ -25,7 +25,7 @@ router = APIRouter()
 MATERIAL_LOT_SELECT = (
     "SELECT l.id, l.material_id, l.supplier_id, l.code, l.quantity, l.remaining_quantity, "
     "l.unit, l.total_cost, l.purchased_at, l.notes, l.created_at, l.updated_at, "
-    "l.status, l.expected_at, l.received_at, l.payable_id, "
+    "l.status, l.expected_at, l.received_at, l.payable_id, l.depleted_at, "
     "m.name AS material_name, m.category AS material_category, s.name AS supplier_name, "
     "p.status AS payable_status, p.due_date AS payable_due_date "
     "FROM material_lots l "
@@ -61,8 +61,10 @@ def map_material_lot(row: sqlite3.Row) -> dict:
         "unitCost": (row["total_cost"] / quantity) if quantity > 0 else 0,
         "purchasedAt": row["purchased_at"],
         "notes": row["notes"],
-        # ordered = aguardando chegada; received = no estoque; cancelled.
+        # ordered = aguardando chegada; received = no estoque (ativo);
+        # depleted = esgotado (inativo, só histórico); cancelled.
         "status": row["status"] or "received",
+        "depletedAt": row["depleted_at"],
         "expectedAt": row["expected_at"],
         "receivedAt": row["received_at"],
         "payableId": row["payable_id"],
@@ -356,13 +358,19 @@ async def delete_material_lot(
         # Filamento baixado por job concluído: apagar o lote deixaria o razão
         # sem origem e, ao reabrir o job, as gramas voltariam ao estoque sem lote.
         "UNION ALL SELECT 1 FROM production_logs "
+        "WHERE material_lot_id = ? AND owner_sub = ? "
+        "UNION ALL SELECT 1 FROM material_usages "
+        "WHERE material_lot_id = ? AND owner_sub = ? "
+        # Ajuste de saldo também é histórico do lote.
+        "UNION ALL SELECT 1 FROM stock_adjustments "
         "WHERE material_lot_id = ? AND owner_sub = ? LIMIT 1",
-        (lot_id, owner, lot_id, owner, lot_id, owner),
+        (lot_id, owner, lot_id, owner, lot_id, owner, lot_id, owner, lot_id, owner),
     ).fetchone()
     if consumed:
         return error(
-            "Este lote já foi consumido por uma produção ou job. "
-            "Remova o consumo antes de excluí-lo.",
+            "Este lote já foi consumido ou ajustado (produção, job, uso de insumo ou "
+            "ajuste de saldo) e não pode ser excluído: ele fica no histórico e, "
+            "quando acaba, fica esgotado.",
             409,
         )
     remaining = lot["remaining_quantity"] or 0
@@ -470,6 +478,269 @@ def cancel_material_lot(
         row = get_payable(conn, owner, lot["payable_id"])
         payable = map_payable(row) if row else None
     return {"material_lot": map_material_lot(_lot(conn, owner, lot_id)), "payable": payable}
+
+
+# ------------------------------------------------------ ajuste de saldo
+
+ADJUST_REASONS = {
+    "count": "Contagem / pesagem",
+    "spool_end": "Fim do rolo / lote encerrado",
+    "loss": "Perda ou dano",
+    "found": "Encontrado / sobra",
+    "correction": "Correção de lançamento",
+    "other": "Outro",
+}
+
+EPS = 1e-6
+
+
+def map_stock_adjustment(row: sqlite3.Row) -> dict:
+    return {
+        "id": row["id"],
+        "materialId": row["material_id"],
+        "materialName": row["material_name"],
+        "materialLotId": row["material_lot_id"],
+        "lotCode": row["lot_code"],
+        "unit": row["unit"],
+        "quantityBefore": row["quantity_before"],
+        "quantityAfter": row["quantity_after"],
+        "delta": row["delta"],
+        "reason": row["reason"],
+        "reasonLabel": ADJUST_REASONS.get(row["reason"], row["reason"]),
+        "notes": row["notes"],
+        "unitCost": row["unit_cost"],
+        "createdAt": row["created_at"],
+    }
+
+
+ADJUSTMENT_SELECT = (
+    "SELECT a.*, m.name AS material_name, COALESCE(l.unit, m.unit) AS unit, "
+    "l.code AS lot_code FROM stock_adjustments a "
+    "LEFT JOIN materials m ON m.id = a.material_id AND m.owner_sub = a.owner_sub "
+    "LEFT JOIN material_lots l ON l.id = a.material_lot_id AND l.owner_sub = a.owner_sub "
+    "WHERE a.owner_sub = ?"
+)
+
+
+def _adjust_input(body: Any) -> tuple[float | None, str | None, str | None, str | None]:
+    """Valida saldo novo, motivo e observação. Retorna (novo, motivo, obs, erro)."""
+    if not isinstance(body, dict):
+        return None, None, None, "Dados inválidos."
+    new_quantity = num(body.get("new_quantity"))
+    if new_quantity is None or new_quantity < 0:
+        return None, None, None, "Informe o saldo correto (zero ou mais)."
+    reason = text(body.get("reason"))
+    if reason not in ADJUST_REASONS:
+        return None, None, None, "Escolha o motivo do ajuste."
+    notes = text(body.get("notes"))
+    if reason == "other" and not notes:
+        return None, None, None, "Descreva o motivo do ajuste."
+    return new_quantity, reason, (notes[:300] if notes else None), None
+
+
+def _record_adjustment(
+    conn: sqlite3.Connection,
+    owner: str,
+    *,
+    material_id: str | None,
+    lot_id: str | None,
+    before: float,
+    after: float,
+    reason: str,
+    notes: str | None,
+    unit_cost: float,
+    now: int,
+) -> str:
+    adjustment_id = new_id()
+    conn.execute(
+        "INSERT INTO stock_adjustments (id, owner_sub, material_id, material_lot_id, "
+        "quantity_before, quantity_after, delta, reason, notes, unit_cost, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            adjustment_id,
+            owner,
+            material_id,
+            lot_id,
+            before,
+            after,
+            after - before,
+            reason,
+            notes,
+            unit_cost,
+            now,
+        ),
+    )
+    return adjustment_id
+
+
+def _adjustment(conn: sqlite3.Connection, owner: str, adjustment_id: str) -> dict:
+    row = conn.execute(f"{ADJUSTMENT_SELECT} AND a.id = ?", (owner, adjustment_id)).fetchone()
+    return map_stock_adjustment(row)
+
+
+@router.get("/api/stock-adjustments")
+def list_stock_adjustments(
+    material_id: str | None = None,
+    material_lot_id: str | None = None,
+    conn: sqlite3.Connection = Depends(db_dep),
+    user: dict = Depends(current_user),
+):
+    query = ADJUSTMENT_SELECT
+    params: list[Any] = [user["sub"]]
+    if material_id:
+        query += " AND a.material_id = ?"
+        params.append(material_id)
+    if material_lot_id:
+        query += " AND a.material_lot_id = ?"
+        params.append(material_lot_id)
+    rows = conn.execute(
+        query + " ORDER BY a.created_at DESC, a.id DESC LIMIT 200", tuple(params)
+    ).fetchall()
+    return {
+        "stock_adjustments": [map_stock_adjustment(row) for row in rows],
+        "reasons": [{"value": key, "label": label} for key, label in ADJUST_REASONS.items()],
+    }
+
+
+@router.post("/api/material-lots/{lot_id}/adjust")
+async def adjust_material_lot(
+    lot_id: str,
+    request: Request,
+    conn: sqlite3.Connection = Depends(db_dep),
+    user: dict = Depends(current_user),
+):
+    """Corrige o saldo de um lote ativo (pesagem do rolo, perda, fim do rolo).
+
+    O lote nunca passa do que foi comprado: entrada nova é uma compra nova.
+    Ajustar para zero encerra o lote (esgotado), que não volta a ser usado.
+    """
+    new_quantity, reason, notes, problem = _adjust_input(await json_body(request))
+    if problem:
+        return error(problem)
+    owner = user["sub"]
+    lot = conn.execute(
+        "SELECT id, material_id, quantity, remaining_quantity, total_cost, status "
+        "FROM material_lots WHERE id = ? AND owner_sub = ?",
+        (lot_id, owner),
+    ).fetchone()
+    if lot is None:
+        return error("Lote não encontrado.", 404)
+    status = lot["status"] or "received"
+    if status == "depleted":
+        return error(
+            "Este lote está esgotado: ele não é reaberto nem reutilizado. "
+            "Para repor o estoque, lance uma compra nova.",
+            409,
+        )
+    if status != "received":
+        return error("Só um lote recebido (no estoque) pode ter o saldo ajustado.", 409)
+    bought = float(lot["quantity"] or 0)
+    before = float(lot["remaining_quantity"] or 0)
+    if new_quantity > bought + EPS:
+        return error(
+            f"O lote só tem {bought:g} comprados. Entrada a mais é uma compra nova.", 400
+        )
+    if abs(new_quantity - before) <= EPS:
+        return error("O saldo informado é igual ao atual.")
+    now = now_ms()
+    delta = new_quantity - before
+    unit_cost = (float(lot["total_cost"] or 0) / bought) if bought > 0 else 0.0
+    conn.execute(
+        "UPDATE material_lots SET remaining_quantity = ?, updated_at = ? "
+        "WHERE id = ? AND owner_sub = ?",
+        (new_quantity, now, lot_id, owner),
+    )
+    if lot["material_id"]:
+        conn.execute(
+            "UPDATE materials SET current_stock = MAX(0, current_stock + ?), updated_at = ? "
+            "WHERE id = ? AND owner_sub = ?",
+            (delta, now, lot["material_id"], owner),
+        )
+    adjustment_id = _record_adjustment(
+        conn,
+        owner,
+        material_id=lot["material_id"],
+        lot_id=lot_id,
+        before=before,
+        after=new_quantity,
+        reason=reason,
+        notes=notes,
+        unit_cost=unit_cost,
+        now=now,
+    )
+    return {
+        "material_lot": map_material_lot(_lot(conn, owner, lot_id)),
+        "stock_adjustment": _adjustment(conn, owner, adjustment_id),
+    }
+
+
+@router.post("/api/materials/{material_id}/adjust")
+async def adjust_material_stock(
+    material_id: str,
+    request: Request,
+    conn: sqlite3.Connection = Depends(db_dep),
+    user: dict = Depends(current_user),
+):
+    """Corrige o estoque SEM lote do material (o que não veio de uma compra).
+
+    O saldo dos lotes ativos é intocável aqui: para mexer nele, ajuste o lote.
+    Filamento só pode baixar o estoque sem lote (cada rolo é um lote único;
+    entrada de filamento é sempre uma compra).
+    """
+    new_quantity, reason, notes, problem = _adjust_input(await json_body(request))
+    if problem:
+        return error(problem)
+    owner = user["sub"]
+    material = conn.execute(
+        "SELECT id, category, current_stock, cost_per_unit, unit FROM materials "
+        "WHERE id = ? AND owner_sub = ?",
+        (material_id, owner),
+    ).fetchone()
+    if material is None:
+        return error("Material não encontrado.", 404)
+    in_lots = float(
+        conn.execute(
+            "SELECT COALESCE(SUM(remaining_quantity), 0) FROM material_lots "
+            "WHERE owner_sub = ? AND material_id = ? AND status = 'received'",
+            (owner, material_id),
+        ).fetchone()[0]
+        or 0
+    )
+    before = float(material["current_stock"] or 0)
+    unit = material["unit"] or ""
+    if new_quantity < in_lots - EPS:
+        return error(
+            f"{in_lots:g} {unit} estão em lotes ativos. Para baixar abaixo disso, "
+            "ajuste o lote correspondente na aba Lotes.",
+            409,
+        )
+    is_filament = (material["category"] or "filament") == "filament"
+    if is_filament and new_quantity > before + EPS:
+        return error(
+            "Filamento só entra no estoque por uma compra (cada rolo é um lote único). "
+            "Lance a compra em vez de ajustar para cima.",
+            409,
+        )
+    if abs(new_quantity - before) <= EPS:
+        return error("O saldo informado é igual ao atual.")
+    now = now_ms()
+    conn.execute(
+        "UPDATE materials SET current_stock = ?, updated_at = ? WHERE id = ? AND owner_sub = ?",
+        (new_quantity, now, material_id, owner),
+    )
+    adjustment_id = _record_adjustment(
+        conn,
+        owner,
+        material_id=material_id,
+        lot_id=None,
+        before=before,
+        after=new_quantity,
+        reason=reason,
+        notes=notes,
+        unit_cost=float(material["cost_per_unit"] or 0),
+        now=now,
+    )
+    return {"ok": True, "stock_adjustment": _adjustment(conn, owner, adjustment_id)}
 
 
 # ----------------------------------------------------- lotes de produção

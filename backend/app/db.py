@@ -190,6 +190,14 @@ MIGRATIONS = [
         [],
     ),
     (
+        # Lote único: o rolo/lote nasce na compra e morre ao zerar. Lote
+        # esgotado ('depleted') sai do estoque ativo e fica só no histórico.
+        "material_lots",
+        "depleted_at",
+        "ALTER TABLE material_lots ADD COLUMN depleted_at INTEGER",
+        [],
+    ),
+    (
         "production_logs",
         "material_lot_id",
         "ALTER TABLE production_logs ADD COLUMN material_lot_id TEXT",
@@ -349,6 +357,33 @@ def _ensure_schema(conn: sqlite3.Connection, key: str) -> None:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS material_usages_material "
             "ON material_usages(owner_sub, material_id, used_at)"
+        )
+        # Ciclo de vida do lote: zerou -> 'depleted' (inativo, só histórico).
+        # O gatilho cobre todas as baixas (job, refugo, insumo, produção,
+        # ajuste). Se uma baixa for desfeita (job volta de fase), o mesmo lote
+        # volta a 'received' com o que foi devolvido: é desfazer, não reusar.
+        conn.execute("DROP TRIGGER IF EXISTS material_lots_lifecycle")
+        conn.execute(
+            "CREATE TRIGGER material_lots_lifecycle AFTER UPDATE OF remaining_quantity "
+            "ON material_lots "
+            "WHEN (NEW.status = 'received' AND NEW.remaining_quantity <= 0.000001) "
+            "OR (NEW.status = 'depleted' AND NEW.remaining_quantity > 0.000001) "
+            "BEGIN "
+            "UPDATE material_lots SET "
+            "status = CASE WHEN NEW.remaining_quantity <= 0.000001 THEN 'depleted' "
+            "ELSE 'received' END, "
+            "remaining_quantity = CASE WHEN NEW.remaining_quantity <= 0.000001 THEN 0 "
+            "ELSE NEW.remaining_quantity END, "
+            "depleted_at = CASE WHEN NEW.remaining_quantity <= 0.000001 "
+            "THEN CAST(strftime('%s','now') AS INTEGER) * 1000 ELSE NULL END "
+            "WHERE id = NEW.id; "
+            "END"
+        )
+        # Lotes recebidos que já estavam zerados antes da regra.
+        conn.execute(
+            "UPDATE material_lots SET status = 'depleted', "
+            "depleted_at = COALESCE(depleted_at, updated_at) "
+            "WHERE status = 'received' AND remaining_quantity <= 0.000001"
         )
         # A mesma linha de extrato não entra duas vezes no mesmo caixa.
         conn.execute(
