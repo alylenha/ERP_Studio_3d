@@ -8,6 +8,8 @@
 // que escuta na porta 2785 com taskkill /T. Sem UAC: o OpenWA roda como o usuário.
 // Sem a tarefa instalada, Abrir sobe "run.py --no-build" escondido (log em
 // logs\painel-server.log) e Fechar usa só "run.py --stop".
+// Caixa de ferramenta: serve <raiz>\tools em http://127.0.0.1:8790 com
+// "python -m http.server" escondido (log em logs\caixa-ferramenta.log).
 //
 // A tarefa roda como SYSTEM, então Abrir/Fechar pedem permissão de
 // administrador (UAC). O status vem de GET /api/health, que não precisa de senha.
@@ -15,7 +17,7 @@
 // Compilar (Windows, .NET Framework 4 que já vem no sistema):
 //   C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /target:winexe
 //     /win32icon:app.ico /out:"ERP PatoBoia.exe" /r:System.Windows.Forms.dll
-//     /r:System.Drawing.dll ErpPainel.cs
+//     /r:System.Drawing.dll /resource:pato.png,pato.png ErpPainel.cs
 using System;
 using System.Diagnostics;
 using System.Drawing;
@@ -137,7 +139,7 @@ static class Erp
         catch { return false; }
     }
 
-    static string Python(string root)
+    public static string Python(string root)
     {
         var venv = Path.Combine(root, @"backend\.venv\Scripts\python.exe");
         return File.Exists(venv) ? venv : "python";
@@ -325,18 +327,71 @@ static class Erp
     // Encerra só o node.exe que escuta na 2785, com a árvore (o Chromium junto).
     public static string OpenWaStop()
     {
-        var pids = PidsListening(OpenWaPort);
+        return StopListener(OpenWaPort, "node", "o OpenWA");
+    }
+
+    // Encerra o processo `expected` (sem .exe) que escuta na porta, com a árvore.
+    // Outro programa na porta é preservado.
+    static string StopListener(int port, string expected, string what)
+    {
+        var pids = PidsListening(port);
         if (pids.Length == 0) return null;
         foreach (var pid in pids)
         {
             string name = "";
             try { using (var p = Process.GetProcessById(pid)) name = p.ProcessName; } catch { }
-            if (!name.Equals("node", StringComparison.OrdinalIgnoreCase))
-                return "A porta " + OpenWaPort + " está com " + (name == "" ? "outro programa" : name + ".exe") + "; não mexi.";
+            if (!name.StartsWith(expected, StringComparison.OrdinalIgnoreCase))
+                return "A porta " + port + " está com " + (name == "" ? "outro programa" : name + ".exe") + "; não mexi.";
             if (RunHidden("taskkill.exe", "/PID " + pid + " /T /F", Environment.SystemDirectory, 30000) != 0)
-                return "O Windows não deixou encerrar o OpenWA (PID " + pid + ").";
+                return "O Windows não deixou encerrar " + what + " (PID " + pid + ").";
         }
         return null;
+    }
+
+    // ------------------------------------------------------- Caixa de ferramenta
+    // Ferramentas locais em <raiz>\tools (ex.: carretel paramétrico), servidas por
+    // "python -m http.server" só em 127.0.0.1. Roda como o usuário, sem UAC.
+    // As páginas usam WebAssembly, que não carrega via file://, por isso o servidor.
+    public const int ToolsPort = 8790;
+
+    public static string ToolsDir(string root) { return Path.Combine(root, "tools"); }
+
+    public static bool ToolsInstalled(string root)
+    {
+        return File.Exists(Path.Combine(ToolsDir(root), "index.html"));
+    }
+
+    public static bool ToolsHealthy()
+    {
+        return HttpOk("http://127.0.0.1:" + ToolsPort + "/");
+    }
+
+    public static string ToolsStart(string root)
+    {
+        if (!ToolsInstalled(root)) return "Não encontrei tools\\index.html.";
+        if (ToolsHealthy()) return null;
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root, "logs"));
+            var cmd = "/c \"\"" + Python(root) + "\" -m http.server " + ToolsPort +
+                      " --bind 127.0.0.1 --directory tools > logs\\caixa-ferramenta.log 2>&1\"";
+            var psi = new ProcessStartInfo("cmd.exe", cmd)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WorkingDirectory = root,
+            };
+            psi.EnvironmentVariables["PYTHONUTF8"] = "1";
+            psi.EnvironmentVariables["PYTHONUNBUFFERED"] = "1";
+            Process.Start(psi);
+            return null;
+        }
+        catch (Exception ex) { return "Não consegui iniciar: " + ex.Message; }
+    }
+
+    public static string ToolsStop()
+    {
+        return StopListener(ToolsPort, "python", "a caixa de ferramenta");
     }
 }
 
@@ -423,9 +478,47 @@ class OpenWaApp : App
     public override string Stop() { return Erp.OpenWaStop(); }
 }
 
+class ToolsApp : App
+{
+    readonly string root;
+    public ToolsApp(string root) { this.root = root; }
+    public override string Name { get { return "Caixa de ferramenta"; } }
+    public override string Note { get { return "Ferramentas locais, como o gerador de carretel paramétrico."; } }
+    public override string Url { get { return "http://127.0.0.1:" + Erp.ToolsPort + "/"; } }
+    public override string LogHint { get { return "logs\\caixa-ferramenta.log"; } }
+    public override string[] LogFiles { get { return new[] { Path.Combine(root, "logs", "caixa-ferramenta.log") }; } }
+    public override Image Icon { get { return Icons.Caixa(); } }
+    public override bool Installed() { return Erp.ToolsInstalled(root); }
+    public override string NotInstalledHint { get { return "Falta a pasta tools com o index.html."; } }
+    public override bool Healthy() { return Erp.ToolsHealthy(); }
+    public override int StartSeconds { get { return 15; } }
+    public override string Start() { return Erp.ToolsStart(root); }
+    public override string Stop() { return Erp.ToolsStop(); }
+}
+
 // ------------------------------------------------------------------ ícones
 static class Icons
 {
+    // Caixa de ferramentas desenhada (alça, corpo e fecho).
+    public static Image Caixa()
+    {
+        var bmp = new Bitmap(64, 64);
+        using (var g = Graphics.FromImage(bmp))
+        {
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            g.Clear(Color.Transparent);
+            using (var alca = new Pen(Color.FromArgb(250, 204, 21), 5))
+                g.DrawArc(alca, 20, 8, 24, 20, 180, 180);
+            using (var corpo = new SolidBrush(Color.FromArgb(249, 115, 22)))
+                g.FillRectangle(corpo, 6, 18, 52, 38);
+            using (var tampa = new SolidBrush(Color.FromArgb(234, 88, 12)))
+                g.FillRectangle(tampa, 6, 18, 52, 12);
+            using (var fecho = new SolidBrush(Color.FromArgb(250, 204, 21)))
+                g.FillRectangle(fecho, 27, 26, 10, 9);
+        }
+        return bmp;
+    }
+
     // Pato da PatoBoia, embutido na exe (recurso "pato.png").
     public static Image Pato()
     {
@@ -708,10 +801,10 @@ class PainelForm : Form
         BackColor = Color.White;
         Font = new Font("Segoe UI", 10f);
         AutoScaleMode = AutoScaleMode.Dpi;
-        ClientSize = new Size(1000, 680);
-        MinimumSize = new Size(820, 520);
+        ClientSize = new Size(1000, 860);
+        MinimumSize = new Size(820, 640);
 
-        var apps = new App[] { new ErpApp(root), new OpenWaApp(root) };
+        var apps = new App[] { new ErpApp(root), new OpenWaApp(root), new ToolsApp(root) };
         var grid = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,

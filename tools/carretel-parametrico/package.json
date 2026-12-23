@@ -1,0 +1,1 @@
+﻿{ "name": "carretel-parametrico", "private": true, "type": "module", "scripts": { "validar": "node testes/validar.mjs", "stl": "node testes/validar.mjs --stl" }, "devDependencies": { "manifold-3d": "3.0.0", "three": "0.170.0" } }

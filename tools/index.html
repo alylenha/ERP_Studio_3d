@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Caixa de ferramenta</title>
+<style>
+  :root { --fundo: #f6f5fb; --cartao: #fff; --texto: #1f1b2e; --suave: #6b6780; --roxo: #4c1d95; --borda: #e4e4e7; }
+  @media (prefers-color-scheme: dark) {
+    :root { --fundo: #17151f; --cartao: #221f2e; --texto: #ece9f5; --suave: #a7a3b8; --roxo: #c4b5fd; --borda: #34304a; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.5 "Segoe UI", system-ui, sans-serif; background: var(--fundo); color: var(--texto); }
+  main { max-width: 860px; margin: 0 auto; padding: 32px 16px; }
+  h1 { margin: 0 0 4px; font-size: 1.6rem; }
+  p.sub { margin: 0 0 24px; color: var(--suave); }
+  ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
+  a.cartao { display: block; height: 100%; padding: 18px; border: 1px solid var(--borda); border-radius: 12px; background: var(--cartao); color: inherit; text-decoration: none; }
+  a.cartao:hover, a.cartao:focus-visible { border-color: var(--roxo); outline: none; }
+  a.cartao strong { display: block; color: var(--roxo); font-size: 1.05rem; margin-bottom: 4px; }
+  a.cartao span { color: var(--suave); font-size: .92rem; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Caixa de ferramenta</h1>
+  <p class="sub">Ferramentas locais do ERP PatoBoia. Rodam nesta máquina, sem internet.</p>
+  <ul>
+    <li><a class="cartao" href="carretel-parametrico/">
+      <strong>Carretel paramétrico</strong>
+      <span>Gera carretéis leves com rosca para rolos de filamento sem carretel. Exporta STL e 3MF.</span>
+    </a></li>
+  </ul>
+</main>
+</body>
+</html>

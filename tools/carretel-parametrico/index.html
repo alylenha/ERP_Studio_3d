@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Carretel Paramétrico de Amostra</title>
+<script type="importmap">{ "imports": { "three": "./vendor/three.module.js" } }</script>
+<style>
+  :root {
+    --fundo: #f4f1ea; --painel: #fffdf8; --texto: #24211c; --suave: #6f675b; --linha: #e2dccf;
+    --acento: #c9861b; --acento-txt: #fff; --bom: #2e7d4f; --ruim: #b23b2e; --visor: #ebe6db;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --fundo: #17171a; --painel: #202024; --texto: #ece8df; --suave: #a39d92; --linha: #34343a;
+      --acento: #f2b134; --acento-txt: #1a1a1a; --bom: #5cc58a; --ruim: #ff7a6b; --visor: #121214; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.4 system-ui, "Segoe UI", sans-serif; background: var(--fundo); color: var(--texto); }
+  .app { display: grid; grid-template-columns: 340px 1fr 300px; height: 100vh; }
+  aside, .info { background: var(--painel); overflow: auto; padding: 14px 16px; }
+  aside { border-right: 1px solid var(--linha); }
+  .info { border-left: 1px solid var(--linha); }
+  h1 { font-size: 17px; margin: 0 0 2px; }
+  .sub { color: var(--suave); margin: 0 0 12px; font-size: 12.5px; }
+  details { border-top: 1px solid var(--linha); padding: 6px 0; }
+  summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
+  .campo { display: block; margin: 8px 0; }
+  .campo[hidden] { display: none; }
+  .campo .rot { display: block; font-size: 12.5px; color: var(--suave); margin-bottom: 2px; }
+  .campo em { font-style: normal; opacity: .7; }
+  .campo small { display: block; color: var(--suave); font-size: 11.5px; }
+  .campo.bool { display: flex; gap: 8px; align-items: center; }
+  .par { display: grid; grid-template-columns: 1fr 74px; gap: 8px; align-items: center; }
+  input[type=range] { width: 100%; accent-color: var(--acento); }
+  input[type=number], select { width: 100%; padding: 4px 6px; border: 1px solid var(--linha); border-radius: 6px; background: var(--fundo); color: var(--texto); font: inherit; }
+  .centro { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  /* canvas absoluto: o tamanho do visor vem do layout, nunca do canvas (evita crescer em ciclo) */
+  #visor { position: relative; flex: 1; background: var(--visor); min-height: 300px; overflow: hidden; }
+  #visor canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
+  .barra { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--linha); background: var(--painel); }
+  .barra button, .exportar button, #restaurar { border: 1px solid var(--linha); background: var(--fundo); color: var(--texto); border-radius: 6px; padding: 5px 10px; cursor: pointer; font: inherit; }
+  .barra button[aria-pressed=true] { background: var(--acento); color: var(--acento-txt); border-color: var(--acento); }
+  #controleLargura { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+  #controleLargura[hidden] { display: none; }
+  #controleLargura input[type=range] { width: 160px; }
+  #estado { position: absolute; left: 12px; bottom: 10px; font-size: 12px; color: var(--suave); }
+  .destaque { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 8px 0 12px; }
+  .destaque div { border: 1px solid var(--linha); border-radius: 8px; padding: 8px; }
+  .destaque b { display: block; font-size: 20px; }
+  .destaque span { font-size: 11.5px; color: var(--suave); }
+  .bom { color: var(--bom); } .ruim { color: var(--ruim); }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  td { padding: 4px 0; border-bottom: 1px solid var(--linha); }
+  td:last-child { text-align: right; white-space: nowrap; }
+  td i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+  tr.tot td { font-weight: 600; border-bottom: 0; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--suave); margin: 16px 0 6px; }
+  ul { padding-left: 18px; margin: 4px 0; } li { margin: 3px 0; font-size: 13px; }
+  #avisos li { color: var(--ruim); }
+  .exportar { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; }
+  .exportar #b3mf { grid-column: 1 / -1; background: var(--acento); color: var(--acento-txt); border-color: var(--acento); font-weight: 600; }
+  button:disabled { opacity: .5; cursor: wait; }
+  .dica { font-size: 12.5px; color: var(--suave); }
+  @media (max-width: 1000px) {
+    .app { grid-template-columns: 1fr; height: auto; }
+    #visor { height: 60vh; flex: none; }
+    aside, .info { border: 0; }
+    #controleLargura { margin-left: 0; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside>
+    <h1>Carretel paramétrico de amostra</h1>
+    <p class="sub">Para rolos de filamento sem carretel. As duas laterais rosqueiam e se ajustam a qualquer largura entre a mínima e a máxima.</p>
+    <div id="parametros"></div>
+    <p><button id="restaurar" type="button">Voltar ao padrão</button></p>
+  </aside>
+
+  <main class="centro">
+    <div class="barra">
+      <button type="button" data-modo="montado" aria-pressed="true">Montado</button>
+      <button type="button" data-modo="impressao" aria-pressed="false">Para impressão</button>
+      <button type="button" id="enquadrar">Enquadrar</button>
+      <span id="controleLargura">
+        <label><input type="checkbox" id="mostrarRolo" checked> rolo</label>
+        <span>Largura</span>
+        <input type="range" id="largura" min="30" max="80" step="1" value="50">
+        <b id="larguraTxt">50 mm</b>
+      </span>
+    </div>
+    <div id="visor"></div>
+    <div id="estado">Carregando…</div>
+  </main>
+
+  <section class="info">
+    <div class="destaque">
+      <div><b id="pesoTotal">–</b><span>peso do carretel (peças maciças)</span></div>
+      <div><b id="capAtual">–</b><span>cabe nesta largura · <span id="capMetros">–</span></span></div>
+    </div>
+    <table id="tabelaPecas"></table>
+    <ul id="avisos"></ul>
+    <h2>Cotas</h2>
+    <ul id="cotas"></ul>
+    <h2>Baixar</h2>
+    <div class="exportar">
+      <button type="button" data-stl="A">STL A</button>
+      <button type="button" data-stl="B">STL B</button>
+      <button type="button" data-stl="C">STL C</button>
+      <button type="button" id="b3mf">3MF com todas as peças</button>
+    </div>
+    <h2>Como imprimir</h2>
+    <ul class="dica">
+      <li>Imprima as laterais deitadas na mesa, com o tubo e a bucha para cima. Não precisa de suporte, porque os flancos da rosca são de 45°.</li>
+      <li>PLA ou PETG, camada de 0,2 mm, 3 perímetros. Com 10–15% de preenchimento o peso real fica abaixo da estimativa.</li>
+      <li>Se a rosca ficar dura, aumente a folga em 0,05 mm. Se ficar com jogo, diminua.</li>
+      <li>Para montar, passe o rolo pelo tubo de A e rosqueie B até encostar no rolo. Em larguras pequenas, a contraporca por fora de B trava a posição.</li>
+      <li>Prenda a ponta do filamento nos furos de Ø2,2 perto do núcleo e a ponta solta nas fendas da borda.</li>
+    </ul>
+  </section>
+</div>
+<script type="module" src="./src/app.js"></script>
+</body>
+</html>
