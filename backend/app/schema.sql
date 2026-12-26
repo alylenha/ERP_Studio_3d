@@ -247,6 +247,7 @@ CREATE TABLE IF NOT EXISTS production_logs (
     material_id TEXT,
     material_lot_id TEXT,
     nonconformance_id TEXT,
+    source TEXT,
     weight_used REAL NOT NULL DEFAULT 0,
     duration_minutes INTEGER NOT NULL DEFAULT 0,
     success INTEGER NOT NULL DEFAULT 1,

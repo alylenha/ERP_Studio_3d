@@ -289,12 +289,15 @@ def parse_code(raw: str) -> tuple[str | None, str | None]:
 
 
 def _token_request(data: dict) -> dict:
-    with _client() as client:
-        response = client.post(
-            f"{API_BASE}/oauth/token",
-            data=data,
-            headers={"Accept": "application/json"},
-        )
+    try:
+        with _client() as client:
+            response = client.post(
+                f"{API_BASE}/oauth/token",
+                data=data,
+                headers={"Accept": "application/json"},
+            )
+    except httpx.HTTPError as exc:
+        raise MLError("Sem conexão com o Mercado Livre agora. Tente de novo mais tarde.") from exc
     try:
         body = response.json()
     except ValueError:

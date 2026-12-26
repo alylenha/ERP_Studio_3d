@@ -16,7 +16,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from ..auth import current_user
 from ..db import db_dep
 from ..secret_box import decrypt, encrypt
-from ._common import error, json_body, now_ms
+from ._common import error, now_ms, start_of_today_br
 
 router = APIRouter()
 
@@ -108,7 +108,7 @@ def _is_overdue(invoice: sqlite3.Row, now: int) -> bool:
         not _is_paid(invoice["status"])
         and not _is_draft(invoice["status"])
         and bool(invoice["due_date"])
-        and float(invoice["due_date"]) < now
+        and float(invoice["due_date"]) < start_of_today_br(now)
     )
 
 
@@ -762,7 +762,7 @@ async def _ai_body(request: Request) -> tuple[Any, JSONResponse | None]:
 
 
 @router.get("/api/ai/settings")
-def get_settings(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)):
+def get_settings(conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)):
     settings = read_settings(conn, user["sub"])
     return {"settings": public_settings(settings or DEFAULT_SETTINGS, settings is not None)}
 
@@ -770,7 +770,7 @@ def get_settings(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depend
 @router.put("/api/ai/settings")
 async def put_settings(
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body, failure = await _ai_body(request)
@@ -816,7 +816,7 @@ async def put_settings(
 @router.post("/api/ai/context")
 async def ai_context(
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body, failure = await _ai_body(request)
@@ -830,7 +830,7 @@ async def ai_context(
 @router.post("/api/ai/chat")
 async def ai_chat(
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body, failure = await _ai_body(request)
@@ -880,7 +880,7 @@ async def ai_chat(
 
 
 @router.post("/api/ai/test")
-async def ai_test(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)):
+async def ai_test(conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)):
     settings = read_settings(conn, user["sub"])
     if not settings:
         return error("Salve a conexão antes de testar.", 409)

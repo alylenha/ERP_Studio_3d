@@ -5,6 +5,7 @@ import type {
   ProductionLot,
   ProductionLotMaterial,
 } from '../shared/types'
+import { toNumber } from './number'
 import {
   PRICING_DEFAULT_LIMITS,
   PRICING_DEFAULT_NUMBER_KEYS,
@@ -282,12 +283,6 @@ const brl = (value: number) =>
     maximumFractionDigits: 2,
   }).format(Number.isFinite(value) ? value : 0)
 
-const parseNumber = (raw: string) => {
-  const cleaned = raw.includes(',') ? raw.replace(/\./g, '').replace(',', '.') : raw
-  const parsed = Number(cleaned)
-  return Number.isFinite(parsed) ? parsed : 0
-}
-
 export type SaveProductPayload = {
   name: string
   sku: string
@@ -333,7 +328,7 @@ function DraftNumberInput({
       onChange={(event) => {
         const text = event.target.value
         setDraft(text)
-        onChange(parseNumber(text))
+        onChange(toNumber(text))
       }}
       onFocus={() => setDraft(formatNumber(value, decimals))}
       onBlur={() => setDraft(null)}
@@ -387,11 +382,11 @@ const parseClock = (raw: string) => {
   if (!text) return 0
   if (text.includes(':')) {
     const [head, tail] = text.split(':')
-    const whole = parseNumber(head)
-    const rest = Math.min(Math.max(parseNumber(tail), 0), 59)
+    const whole = toNumber(head)
+    const rest = Math.min(Math.max(toNumber(tail), 0), 59)
     return whole + rest / 60
   }
-  return parseNumber(text)
+  return toNumber(text)
 }
 
 export function TimeField({

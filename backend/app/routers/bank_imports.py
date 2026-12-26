@@ -114,7 +114,7 @@ def _existing_keys(conn: sqlite3.Connection, owner: str, account_id: str) -> set
 @router.get("/api/bank-imports")
 def list_imports(
     account_id: str | None = Query(default=None),
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     query = f"SELECT {IMPORT_COLUMNS} FROM bank_imports WHERE owner_sub = ?"
@@ -129,7 +129,7 @@ def list_imports(
 @router.post("/api/bank-imports/preview")
 async def preview_import(
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
@@ -213,7 +213,7 @@ async def preview_import(
 @router.post("/api/bank-imports")
 async def commit_import(
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
@@ -366,7 +366,7 @@ async def commit_import(
 @router.delete("/api/bank-imports/{import_id}")
 def undo_import(
     import_id: str,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     owner = user["sub"]

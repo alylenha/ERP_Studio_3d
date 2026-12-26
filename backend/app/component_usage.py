@@ -12,7 +12,7 @@ import json
 import sqlite3
 from typing import Any
 
-from .routers._common import new_id, num
+from .routers._common import new_id, num, return_to_lot
 from .stages import stage_for_status
 
 
@@ -122,13 +122,14 @@ def replace_job_components(
     job_id: str,
     product_id: str,
     now: int,
+    pieces: float = 1.0,
 ) -> int:
     """Troca a foto do job quando o produto vinculado muda."""
     release_job_component_usage(conn, owner, job_id, now)
     conn.execute(
         "DELETE FROM job_components WHERE owner_sub = ? AND print_job_id = ?", (owner, job_id)
     )
-    return copy_product_components(conn, owner, product_id, job_id, now)
+    return copy_product_components(conn, owner, product_id, job_id, now, pieces)
 
 
 def release_job_component_usage(
@@ -148,12 +149,7 @@ def release_job_component_usage(
         if quantity <= 0:
             continue
         if row["material_lot_id"]:
-            conn.execute(
-                "UPDATE material_lots SET remaining_quantity = "
-                "MIN(quantity, remaining_quantity + ?), updated_at = ? "
-                "WHERE id = ? AND owner_sub = ?",
-                (quantity, now, row["material_lot_id"], owner),
-            )
+            quantity = return_to_lot(conn, owner, row["material_lot_id"], quantity, now)
         if row["source"] in {"lot", "stock"} and row["material_id"]:
             conn.execute(
                 "UPDATE materials SET current_stock = current_stock + ?, updated_at = ? "
@@ -207,7 +203,7 @@ def sync_job_component_usage(
     """Recalcula a saída dos agregados: solta o que havia e consome se concluído."""
     release_job_component_usage(conn, owner, job_id, now)
     job = conn.execute(
-        "SELECT product_id, stage, status FROM print_jobs WHERE id = ? AND owner_sub = ?",
+        "SELECT product_id, stage, status, quantity FROM print_jobs WHERE id = ? AND owner_sub = ?",
         (job_id, owner),
     ).fetchone()
     if job is None:
@@ -223,7 +219,9 @@ def sync_job_component_usage(
     ).fetchall()
     # Jobs antigos (ou criados antes da ficha existir) ganham a foto agora.
     if not components and job["product_id"]:
-        copy_product_components(conn, owner, job["product_id"], job_id, now)
+        copy_product_components(
+            conn, owner, job["product_id"], job_id, now, float(job["quantity"] or 1)
+        )
         components = conn.execute(
             "SELECT id, material_id, material_name, unit, quantity FROM job_components "
             "WHERE owner_sub = ? AND print_job_id = ? ORDER BY position ASC, created_at ASC",

@@ -84,6 +84,14 @@ class GmailError(Exception):
     """Erro com mensagem pronta para mostrar na tela."""
 
 
+class MessageGone(GmailError):
+    """A mensagem foi apagada entre a listagem e a leitura (HTTP 404)."""
+
+
+class TokenRejected(GmailError):
+    """O Gmail recusou o token de acesso antes da hora (HTTP 401)."""
+
+
 class AuthExpired(GmailError):
     pass
 
@@ -359,7 +367,9 @@ def _get(token: str, path: str, params: list[tuple[str, str]] | None = None) -> 
     if response.status_code == 404 and path == "/history":
         raise HistoryGone()
     if response.status_code == 401:
-        raise GmailError("O Gmail recusou o acesso (token inválido). Tente de novo em instantes.")
+        raise TokenRejected("O Gmail recusou o acesso (token inválido). Tente de novo em instantes.")
+    if response.status_code == 404 and path.startswith("/messages/"):
+        raise MessageGone("Mensagem apagada.")
     if response.status_code >= 400:
         raise GmailError(f"O Gmail respondeu com erro (HTTP {response.status_code}).")
     return response.json()
@@ -371,8 +381,10 @@ def _metadata(token: str, message_id: str) -> dict | None:
     ]
     try:
         return _get(token, f"/messages/{message_id}", params)
-    except GmailError:
-        # Mensagem apagada entre a listagem e a leitura: ignora.
+    except MessageGone:
+        # Só a mensagem apagada é ignorada. Queda de internet, limite de uso ou erro do
+        # Google sobem: a verificação falha inteira e a próxima recomeça do mesmo ponto
+        # (engolir o erro aqui fazia um aviso de venda se perder).
         return None
 
 
@@ -385,15 +397,19 @@ def _ids_from_history(token: str, history_id: str) -> tuple[list[str], str | Non
         if page:
             params.append(("pageToken", page))
         body = _get(token, "/history", params)
-        latest = str(body.get("historyId") or latest or "") or None
         for entry in body.get("history") or []:
             for added in entry.get("messagesAdded") or []:
                 message_id = (added.get("message") or {}).get("id")
                 if message_id and message_id not in ids:
                     ids.append(message_id)
+            latest = str(entry.get("id") or "") or latest
+            if len(ids) >= MAX_MESSAGES:
+                # Muita mensagem de uma vez: para neste ponto do histórico e a próxima
+                # verificação continua daqui, sem pular o resto.
+                return ids, latest
         page = body.get("nextPageToken")
-        if not page or len(ids) >= MAX_MESSAGES:
-            return ids[:MAX_MESSAGES], latest
+        if not page:
+            return ids, str(body.get("historyId") or "") or latest
 
 
 # ------------------------------------------------------------- verificação
@@ -441,6 +457,13 @@ def check(conn: sqlite3.Connection, owner: str, now: int | None = None) -> dict:
                     conn, owner, "Gmail desconectado", "Reconecte o Gmail no ERP (aba Mercado Livre).", 3, ["warning"]
                 )
                 update_settings(conn, owner, auth_alerted=1)
+            conn.commit()
+            raise
+        except TokenRejected as exc:
+            # Descarta o token guardado: a próxima verificação pede um novo ao Google.
+            update_settings(
+                conn, owner, access_token=None, token_expires_at=None, last_check_at=stamp, last_check_error=str(exc)
+            )
             conn.commit()
             raise
         except GmailError as exc:

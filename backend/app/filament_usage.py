@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import sqlite3
 
-from .routers._common import new_id
+from .routers._common import new_id, return_to_lot
 from .stages import stage_for_status
 
 
@@ -36,20 +36,18 @@ def _release_logs(
     """Devolve ao lote e ao estoque as gramas das linhas do razão e as apaga."""
     assert column in ("print_job_id", "nonconformance_id")
     rows = conn.execute(
-        f"SELECT id, material_lot_id, material_id, weight_used FROM production_logs "
+        f"SELECT id, material_lot_id, material_id, weight_used, source FROM production_logs "
         f"WHERE owner_sub = ? AND {column} = ?",
         (owner, value),
     ).fetchall()
     for row in rows:
         weight = float(row["weight_used"] or 0)
-        if not row["material_lot_id"] or weight <= 0:
+        # Falta ("shortfall") nunca saiu do estoque: não tem o que devolver.
+        if weight <= 0 or not (row["material_lot_id"] or row["source"] == "stock"):
             continue
-        conn.execute(
-            "UPDATE material_lots SET remaining_quantity = MIN(quantity, remaining_quantity + ?), "
-            "updated_at = ? WHERE id = ? AND owner_sub = ?",
-            (weight, now, row["material_lot_id"], owner),
-        )
-        if row["material_id"]:
+        if row["material_lot_id"]:
+            weight = return_to_lot(conn, owner, row["material_lot_id"], weight, now)
+        if row["material_id"] and weight > 0:
             conn.execute(
                 "UPDATE materials SET current_stock = current_stock + ?, updated_at = ? "
                 "WHERE id = ? AND owner_sub = ?",
@@ -89,7 +87,11 @@ def consume_fifo(
     nonconformance_id: str | None = None,
     success: bool = True,
 ) -> float:
-    """Baixa `grams` dos lotes mais antigos e grava o razão. Retorna o que faltou."""
+    """Baixa `grams` dos lotes mais antigos e grava o razão. Retorna o que faltou.
+
+    Acabando os lotes, usa o saldo do material que não está em lote nenhum
+    (estoque inicial do cadastro), como já acontece com os agregados.
+    """
     remaining = grams
     consumed = 0.0
     lots = conn.execute(
@@ -98,10 +100,16 @@ def consume_fifo(
         "ORDER BY purchased_at ASC, created_at ASC, id ASC",
         (owner, material_id),
     ).fetchall()
+    material = conn.execute(
+        "SELECT current_stock, cost_per_unit FROM materials WHERE id = ? AND owner_sub = ?",
+        (material_id, owner),
+    ).fetchone()
+    stock = float(material["current_stock"] or 0) if material else 0.0
+    untracked = max(0.0, stock - sum(float(lot["remaining_quantity"] or 0) for lot in lots))
     insert = (
         "INSERT INTO production_logs (id, owner_sub, print_job_id, nonconformance_id, "
-        "material_id, material_lot_id, weight_used, duration_minutes, success, notes, "
-        "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)"
+        "material_id, material_lot_id, source, weight_used, duration_minutes, success, notes, "
+        "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)"
     )
     flag = 1 if success else 0
     for lot in lots:
@@ -122,6 +130,7 @@ def consume_fifo(
                 nonconformance_id,
                 material_id,
                 lot["id"],
+                "lot",
                 take,
                 flag,
                 f"{lot['code']} · R$ {unit_cost:.4f}/g",
@@ -133,6 +142,29 @@ def consume_fifo(
             "UPDATE material_lots SET remaining_quantity = remaining_quantity - ?, "
             "updated_at = ? WHERE id = ? AND owner_sub = ?",
             (take, now, lot["id"], owner),
+        )
+        remaining -= take
+        consumed += take
+
+    if remaining > 1e-6 and untracked > 1e-6:
+        take = min(remaining, untracked)
+        cost = float(material["cost_per_unit"] or 0)
+        conn.execute(
+            insert,
+            (
+                new_id(),
+                owner,
+                job_id,
+                nonconformance_id,
+                material_id,
+                None,
+                "stock",
+                take,
+                flag,
+                f"Estoque sem lote · R$ {cost:.4f}/g",
+                now,
+                now,
+            ),
         )
         remaining -= take
         consumed += take
@@ -154,6 +186,7 @@ def consume_fifo(
                 nonconformance_id,
                 material_id,
                 None,
+                "shortfall",
                 remaining,
                 flag,
                 f"Faltaram {remaining:.0f} g em estoque",

@@ -262,7 +262,7 @@ def test_legacy_patch_edit_is_audited(client):
 def test_trail_survives_job_removal(client):
     job = create_job(client)
     client.post(f"/api/print-jobs/{job['id']}/revise", json={"quantity": 2})
-    assert client.delete(f"/api/print-jobs/{job['id']}").status_code == 200
+    assert client.request("DELETE", f"/api/print-jobs/{job['id']}", json={"confirmation": "apagar"}).status_code == 200
     actions = [c["action"] for c in changes_of(client, job["id"])]
     assert actions == ["delete", "edit"]
 

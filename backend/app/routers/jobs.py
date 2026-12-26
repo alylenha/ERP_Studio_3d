@@ -26,7 +26,18 @@ from ..stages import (
     stage_label,
     status_for_stage,
 )
-from ._common import company_ref, confirmed, error, flag, json_body, new_id, now_ms, num, text
+from ._common import (
+    company_ref,
+    confirmed,
+    error,
+    json_body,
+    kept_text,
+    new_id,
+    now_ms,
+    num,
+    required_text,
+    text,
+)
 
 router = APIRouter()
 
@@ -166,7 +177,7 @@ def copy_product_checklist(
 
 
 @router.get("/api/print-jobs")
-def list_jobs(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)):
+def list_jobs(conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)):
     rows = conn.execute(
         f"SELECT {JOB_COLUMNS} FROM print_jobs WHERE owner_sub = ? "
         "ORDER BY created_at DESC, id DESC",
@@ -175,15 +186,24 @@ def list_jobs(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(c
     return {"print_jobs": [map_job(row) for row in rows]}
 
 
+NON_NEGATIVE = (
+    "filament_used", "print_time", "volume_used", "final_weight", "sell_price", "cost_price",
+)
+NEGATIVE_MESSAGE = "Gramas, tempo, custo e preço não podem ser negativos."
+
+
 @router.post("/api/print-jobs")
 async def create_job(
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
-    if not isinstance(body, dict) or "name" not in body:
-        return error("Job name is required.")
+    if not isinstance(body, dict):
+        return error("Dados inválidos.")
+    name = text(body.get("name"))
+    if not name:
+        return error("Informe o nome do job.")
     owner = user["sub"]
     now = now_ms()
     job_id = new_id()
@@ -191,7 +211,11 @@ async def create_job(
     stage = body.get("stage") if is_job_stage(body.get("stage")) else stage_for_status(status)
     product_id = text(body.get("product_id"))
     material_id = text(body.get("material_id"))
-    filament_used = num(body.get("filament_used"), 0.0)
+    filament_used = num(body.get("filament_used"), 0.0) or 0.0
+    quantity = num(body.get("quantity"), 1.0) or 1.0
+    quantity = quantity if quantity > 0 else 1.0
+    if any((num(body.get(key), 0.0) or 0.0) < 0 for key in NON_NEGATIVE):
+        return error(NEGATIVE_MESSAGE)
     # O produto já traz o filamento e o peso da peça; o job guarda a foto de ambos.
     if product_id:
         product = conn.execute(
@@ -201,14 +225,14 @@ async def create_job(
         if product is not None:
             material_id = material_id or product["material_id"]
             if not filament_used:
-                filament_used = float(product["weight_g"] or 0)
+                # O peso do produto é por peça; o job pode fazer várias.
+                filament_used = float(product["weight_g"] or 0) * quantity
     material = text(body.get("material"))
     if material_id:
         material = material_label(conn, owner, material_id) or material
-    quantity = num(body.get("quantity"), 1.0) or 1.0
-    quantity = quantity if quantity > 0 else 1.0
+    completed_at = now if stage == "done" else None
     job = {
-        "name": body.get("name"),
+        "name": name,
         "description": text(body.get("description")),
         "status": status,
         "stage": stage,
@@ -248,7 +272,7 @@ async def create_job(
             job["product_id"],
             job["company_id"],
             None,
-            None,
+            completed_at,
             now,
             now,
         ),
@@ -291,7 +315,7 @@ async def create_job(
                 "companyId": job["company_id"],
                 "partnerId": job["company_id"],
                 "startedAt": None,
-                "completedAt": None,
+                "completedAt": completed_at,
                 "createdAt": now,
                 "updatedAt": now,
                 "quantity": quantity,
@@ -308,12 +332,12 @@ async def create_job(
 async def update_job(
     job_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
     if not isinstance(body, dict):
-        return error("Invalid data.")
+        return error("Dados inválidos.")
     owner = user["sub"]
     now = now_ms()
     # A fase acompanha o status, a menos que o payload diga outra coisa.
@@ -324,24 +348,43 @@ async def update_job(
     else:
         next_stage = None
     current = conn.execute(
-        "SELECT name, description, stage, status, priority, material_id, product_id, "
-        "company_id, filament_used, print_time, cost_price, sell_price FROM print_jobs "
-        "WHERE id = ? AND owner_sub = ?",
-        (job_id, owner),
+        f"SELECT {JOB_COLUMNS} FROM print_jobs WHERE id = ? AND owner_sub = ?", (job_id, owner)
     ).fetchone()
-    if current is not None and is_cancelled(current["status"]):
+    if current is None:
+        return error("Job não encontrado.", 404)
+    if is_cancelled(current["status"]):
         return error("Job cancelado. Reative o job antes de editar.", 409)
-    current_stage = None
-    if current is not None:
-        current_stage = current["stage"] or stage_for_status(current["status"])
-    current_product_id = current["product_id"] if current is not None else None
+    if any((num(body.get(key), 0.0) or 0.0) < 0 for key in NON_NEGATIVE):
+        return error(NEGATIVE_MESSAGE)
+    current_stage = current["stage"] or stage_for_status(current["status"])
+    current_product_id = current["product_id"]
     new_product_id = (
         text(body.get("product_id")) if "product_id" in body else current_product_id
     )
+    # Campo ausente mantém o que já estava: um PATCH parcial não apaga o resto.
+    name, problem = required_text(body, "name", current["name"], "Informe o nome do job.")
+    if problem:
+        return error(problem)
+
+    def number(key: str) -> float:
+        value = num(body[key], 0.0) if key in body else current[key]
+        return float(value or 0)
+
     # Cliente: a tela manda partner_id; payload sem cliente mantém o que já estava.
     has_company, company_id = company_ref(body)
     if not has_company:
-        company_id = current["company_id"] if current is not None else None
+        company_id = current["company_id"]
+    # Fase e status andam juntos; a data de conclusão acompanha a fase.
+    if body.get("status"):
+        status = body["status"]
+    elif next_stage:
+        status = status_for_stage(next_stage)
+    else:
+        status = current["status"]
+    if (next_stage or current_stage) == "done":
+        completed_at = body.get("completed_at") or current["completed_at"] or now
+    else:
+        completed_at = None
     conn.execute(
         "UPDATE print_jobs SET name = ?, description = ?, status = ?, "
         "stage = COALESCE(?, stage), priority = ?, material = ?, material_id = ?, "
@@ -350,27 +393,24 @@ async def update_job(
         "customer_name = ?, product_id = ?, company_id = ?, started_at = ?, completed_at = ?, "
         "updated_at = ? WHERE id = ? AND owner_sub = ?",
         (
-            body.get("name"),
-            body.get("description"),
-            body.get("status"),
+            name,
+            kept_text(body, "description", current["description"]),
+            status,
             next_stage,
-            body.get("priority"),
-            body.get("material"),
-            # Payload sem material_id mantém o filamento ligado ao job.
-            text(body.get("material_id"))
-            if "material_id" in body
-            else (current["material_id"] if current is not None else None),
-            num(body.get("filament_used"), 0.0),
-            num(body.get("print_time"), 0.0),
-            num(body.get("volume_used"), 0.0),
-            num(body.get("final_weight"), 0.0),
-            num(body.get("sell_price"), 0.0),
-            num(body.get("cost_price"), 0.0),
-            body.get("customer_name"),
+            body.get("priority") or current["priority"] or "normal",
+            kept_text(body, "material", current["material"]),
+            kept_text(body, "material_id", current["material_id"]),
+            number("filament_used"),
+            number("print_time"),
+            number("volume_used"),
+            number("final_weight"),
+            number("sell_price"),
+            number("cost_price"),
+            kept_text(body, "customer_name", current["customer_name"]),
             new_product_id,
             company_id,
-            body.get("started_at"),
-            body.get("completed_at"),
+            body.get("started_at", current["started_at"]),
+            completed_at,
             now,
             job_id,
             owner,
@@ -382,19 +422,18 @@ async def update_job(
             "entered_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
             (new_id(), owner, job_id, current_stage, next_stage, now, now),
         )
-    if current is not None:
-        # Edição pelo caminho antigo também entra na trilha de auditoria.
-        updated = conn.execute(
-            "SELECT name, description, priority, material_id, product_id, filament_used, "
-            "print_time, cost_price, sell_price FROM print_jobs WHERE id = ? AND owner_sub = ?",
-            (job_id, owner),
-        ).fetchone()
-        changes = diff_job(conn, owner, dict(current), dict(updated))
-        if changes:
-            record_change(
-                conn, owner, job_id, updated["name"], "edit", actor_name(user),
-                text(body.get("reason")), changes, now,
-            )
+    # Edição pelo caminho antigo também entra na trilha de auditoria.
+    updated = conn.execute(
+        "SELECT name, description, priority, material_id, product_id, filament_used, "
+        "print_time, cost_price, sell_price FROM print_jobs WHERE id = ? AND owner_sub = ?",
+        (job_id, owner),
+    ).fetchone()
+    changes = diff_job(conn, owner, dict(current), dict(updated))
+    if changes:
+        record_change(
+            conn, owner, job_id, updated["name"], "edit", actor_name(user),
+            text(body.get("reason")), changes, now,
+        )
     if body.get("product_id"):
         existing = conn.execute(
             "SELECT COUNT(*) AS total FROM job_checklist_items "
@@ -405,9 +444,10 @@ async def update_job(
             copy_product_checklist(conn, owner, str(body["product_id"]), job_id, now)
     # Trocar o produto troca a foto dos agregados; jobs antigos ganham a ficha
     # na primeira edição em que o produto aparece.
+    pieces = float(current["quantity"] or 1)
     if new_product_id != current_product_id:
         if new_product_id:
-            replace_job_components(conn, owner, job_id, new_product_id, now)
+            replace_job_components(conn, owner, job_id, new_product_id, now, pieces)
         else:
             release_job_component_usage(conn, owner, job_id, now)
             conn.execute(
@@ -420,7 +460,7 @@ async def update_job(
             (owner, job_id),
         ).fetchone()
         if not has_components:
-            copy_product_components(conn, owner, new_product_id, job_id, now)
+            copy_product_components(conn, owner, new_product_id, job_id, now, pieces)
     # Concluir (ou editar um job concluído) recalcula a saída de filamento e
     # dos itens agregados.
     if next_stage == "done" or current_stage == "done":
@@ -464,7 +504,7 @@ def apply_stage_move(
 async def move_job_stage(
     job_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
@@ -543,19 +583,27 @@ def remove_job(
 
 
 @router.delete("/api/print-jobs/{job_id}")
-def delete_job(
+async def delete_job(
     job_id: str,
-    conn: sqlite3.Connection = Depends(db_dep),
+    request: Request,
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
-    remove_job(conn, user["sub"], job_id, now_ms(), actor_name(user), "Job excluído")
+    if not confirmed(await json_body(request)):
+        return error('Digite "apagar" para confirmar a exclusão.')
+    owner = user["sub"]
+    if conn.execute(
+        "SELECT 1 FROM print_jobs WHERE id = ? AND owner_sub = ?", (job_id, owner)
+    ).fetchone() is None:
+        return error("Job não encontrado.", 404)
+    remove_job(conn, owner, job_id, now_ms(), actor_name(user), "Job excluído")
     return {"ok": True}
 
 
 @router.get("/api/job-stage-events")
 def list_stage_events(
     print_job_id: str | None = None,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     owner = user["sub"]
@@ -578,7 +626,7 @@ def list_stage_events(
 @router.get("/api/job-components")
 def list_job_components(
     print_job_id: str | None = None,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     owner = user["sub"]
@@ -600,7 +648,7 @@ def list_job_components(
 @router.get("/api/job-component-consumptions")
 def list_job_component_consumptions(
     print_job_id: str | None = None,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     owner = user["sub"]
@@ -632,7 +680,7 @@ JOB_CHECKLIST_COLUMNS = (
 @router.get("/api/product-checklist")
 def list_product_checklist(
     product_id: str | None = None,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     owner = user["sub"]
@@ -654,7 +702,7 @@ def list_product_checklist(
 @router.post("/api/product-checklist")
 async def create_product_checklist_item(
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
@@ -701,7 +749,7 @@ async def create_product_checklist_item(
 async def update_product_checklist_item(
     item_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
@@ -748,7 +796,7 @@ async def update_product_checklist_item(
 async def delete_product_checklist_item(
     item_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
@@ -767,7 +815,7 @@ async def delete_product_checklist_item(
 @router.get("/api/job-checklist")
 def list_job_checklist(
     print_job_id: str | None = None,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     owner = user["sub"]
@@ -790,7 +838,7 @@ def list_job_checklist(
 async def update_job_checklist_item(
     item_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
@@ -821,7 +869,7 @@ async def update_job_checklist_item(
 async def delete_job_checklist_item(
     item_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)

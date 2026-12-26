@@ -144,7 +144,7 @@ def job_impact(conn: sqlite3.Connection, owner: str, job: sqlite3.Row) -> dict:
     job_id = job["id"]
     grams = conn.execute(
         "SELECT COALESCE(SUM(weight_used), 0) FROM production_logs "
-        "WHERE owner_sub = ? AND print_job_id = ? AND material_lot_id IS NOT NULL",
+        "WHERE owner_sub = ? AND print_job_id = ? AND COALESCE(source, 'lot') != 'shortfall'",
         (owner, job_id),
     ).fetchone()[0]
     components = conn.execute(

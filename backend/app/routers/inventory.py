@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 
 from ..auth import current_user
 from ..db import db_dep
-from ._common import confirmed, error, json_body, new_id, now_ms, num, text
+from ._common import confirmed, error, json_body, new_id, now_ms, num, return_to_lot, text
 from .payables import (
     cancel_payable,
     create_payable,
@@ -117,7 +117,7 @@ def map_production_lot_material(row: sqlite3.Row) -> dict:
 
 @router.get("/api/material-lots")
 def list_material_lots(
-    conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)
 ):
     rows = conn.execute(
         f"{MATERIAL_LOT_SELECT} ORDER BY l.purchased_at DESC, l.created_at DESC, l.id DESC",
@@ -129,7 +129,7 @@ def list_material_lots(
 @router.post("/api/material-lots")
 async def create_material_lot(
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
@@ -267,7 +267,7 @@ async def create_material_lot(
 async def update_material_lot(
     lot_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
@@ -332,7 +332,7 @@ async def update_material_lot(
 async def delete_material_lot(
     lot_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
@@ -400,7 +400,7 @@ async def delete_material_lot(
 async def receive_material_lot(
     lot_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     """Pedido chegou: confirma quantidade e valor e só então soma no estoque."""
@@ -454,7 +454,7 @@ async def receive_material_lot(
 @router.post("/api/material-lots/{lot_id}/cancel")
 def cancel_material_lot(
     lot_id: str,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     """Pedido cancelado: nunca entra no estoque; o financeiro é cancelado ou estornado."""
@@ -582,7 +582,7 @@ def _adjustment(conn: sqlite3.Connection, owner: str, adjustment_id: str) -> dic
 def list_stock_adjustments(
     material_id: str | None = None,
     material_lot_id: str | None = None,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     query = ADJUSTMENT_SELECT
@@ -606,7 +606,7 @@ def list_stock_adjustments(
 async def adjust_material_lot(
     lot_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     """Corrige o saldo de um lote ativo (pesagem do rolo, perda, fim do rolo).
@@ -678,7 +678,7 @@ async def adjust_material_lot(
 async def adjust_material_stock(
     material_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     """Corrige o estoque SEM lote do material (o que não veio de uma compra).
@@ -750,7 +750,7 @@ PRODUCTION_STATUSES = {"planned", "printing", "done"}
 
 @router.get("/api/production-lots")
 def list_production_lots(
-    conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)
 ):
     rows = conn.execute(
         f"SELECT {PRODUCTION_LOT_COLUMNS} FROM production_lots WHERE owner_sub = ? "
@@ -763,7 +763,7 @@ def list_production_lots(
 @router.post("/api/production-lots")
 async def create_production_lot(
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
@@ -812,7 +812,7 @@ async def create_production_lot(
 async def update_production_lot(
     lot_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
@@ -874,7 +874,7 @@ async def update_production_lot(
 async def delete_production_lot(
     lot_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
@@ -899,7 +899,7 @@ async def delete_production_lot(
 
 @router.get("/api/production-lot-materials")
 def list_production_lot_materials(
-    conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)
 ):
     rows = conn.execute(
         f"SELECT {PRODUCTION_LOT_MATERIAL_COLUMNS} FROM production_lot_materials "
@@ -913,7 +913,7 @@ def list_production_lot_materials(
 async def consume_material(
     lot_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
@@ -991,7 +991,7 @@ async def consume_material(
 async def delete_consumption(
     consumption_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
@@ -1010,15 +1010,11 @@ async def delete_consumption(
         "DELETE FROM production_lot_materials WHERE id = ? AND owner_sub = ?",
         (consumption_id, owner),
     )
-    conn.execute(
-        "UPDATE material_lots SET remaining_quantity = remaining_quantity + ?, updated_at = ? "
-        "WHERE id = ? AND owner_sub = ?",
-        (row["quantity"], now, row["material_lot_id"], owner),
-    )
-    if row["material_id"]:
+    back = return_to_lot(conn, owner, row["material_lot_id"], float(row["quantity"] or 0), now)
+    if row["material_id"] and back > 0:
         conn.execute(
             "UPDATE materials SET current_stock = current_stock + ?, updated_at = ? "
             "WHERE id = ? AND owner_sub = ?",
-            (row["quantity"], now, row["material_id"], owner),
+            (back, now, row["material_id"], owner),
         )
     return {"ok": True}

@@ -5,6 +5,7 @@
 // Livre a cada 4 horas, ao abrir e no botão "Sincronizar agora". Pedido pago
 // vira job em Pendentes. Só existe no servidor local (Python).
 import { useCallback, useEffect, useState } from 'react'
+import { toNumber } from './number'
 import './mercadolivre.css'
 
 type NtfySettings = {
@@ -879,7 +880,7 @@ function LinksCard() {
           itemId: draft.itemId.trim(),
           variationId: draft.variationId,
           productId: draft.productId,
-          piecesPerUnit: Number(draft.pieces.replace(',', '.')) || 1,
+          piecesPerUnit: toNumber(draft.pieces) || 1,
           title: draft.title || null,
         }),
       })

@@ -14,6 +14,7 @@ from ..stages import CRM_STAGE_KEYS, stage_label
 from ._common import confirmed, error, json_body, new_id, now_ms, num, text
 from ..component_usage import copy_product_components
 from ..filament_usage import material_label
+from ..job_changes import is_cancelled
 from .finished_stock import check_quote_reservations, consume_for_invoice
 from .jobs import copy_product_checklist, remove_job
 
@@ -300,12 +301,12 @@ def job_removal_warning(
     marks = ", ".join("?" for _ in ids)
     grams = conn.execute(
         f"SELECT COALESCE(SUM(weight_used), 0) FROM production_logs "
-        f"WHERE owner_sub = ? AND material_lot_id IS NOT NULL AND print_job_id IN ({marks})",
+        f"WHERE owner_sub = ? AND COALESCE(source, 'lot') != 'shortfall' AND print_job_id IN ({marks})",
         (owner, *ids),
     ).fetchone()[0]
     components = conn.execute(
         f"SELECT COUNT(*) FROM job_component_consumptions "
-        f"WHERE owner_sub = ? AND material_lot_id IS NOT NULL AND print_job_id IN ({marks})",
+        f"WHERE owner_sub = ? AND source != 'shortfall' AND print_job_id IN ({marks})",
         (owner, *ids),
     ).fetchone()[0]
     failures = conn.execute(
@@ -337,7 +338,7 @@ def job_removal_warning(
 
 
 @router.get("/api/quotes")
-def list_quotes(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)):
+def list_quotes(conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)):
     rows = conn.execute(
         f"SELECT {QUOTE_COLUMNS} FROM quotes WHERE owner_sub = ? "
         "ORDER BY created_at DESC, id DESC",
@@ -349,7 +350,7 @@ def list_quotes(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends
 @router.get("/api/quote-items")
 def list_quote_items(
     quote_id: str | None = None,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     owner = user["sub"]
@@ -368,10 +369,40 @@ def list_quote_items(
     return {"quote_items": [map_quote_item(row) for row in rows]}
 
 
+def _number_taken(
+    conn: sqlite3.Connection, owner: str, number: str, except_id: str | None = None
+) -> bool:
+    return (
+        conn.execute(
+            "SELECT 1 FROM quotes WHERE owner_sub = ? AND number = ? AND id != ? LIMIT 1",
+            (owner, number, except_id or ""),
+        ).fetchone()
+        is not None
+    )
+
+
+def _same_items(conn: sqlite3.Connection, owner: str, quote_id: str, items: list[dict]) -> bool:
+    """A tela manda sempre a lista inteira: compara para saber se algo mudou."""
+
+    def key(item: Any) -> tuple:
+        numbers = ("quantity", "unit_price", "from_stock", "discount_pct")
+        return (
+            item["product_id"] or "",
+            item["description"],
+            *(round(float(item[field] or 0), 4) for field in numbers),
+        )
+
+    rows = conn.execute(
+        f"SELECT {QUOTE_ITEM_COLUMNS} FROM quote_items WHERE owner_sub = ? AND quote_id = ?",
+        (owner, quote_id),
+    ).fetchall()
+    return sorted(map(key, rows)) == sorted(map(key, items))
+
+
 @router.post("/api/quotes")
 async def create_quote(
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
@@ -402,6 +433,8 @@ async def create_quote(
     total = sum(item_total(item) for item in items)
     now = now_ms()
     number = str(body.get("number") or "").strip().upper()[:40]
+    if number and _number_taken(conn, owner, number):
+        return error(f"Já existe um orçamento com o número {number}.", 409)
     if not number:
         count_row = conn.execute(
             "SELECT COUNT(*) AS total FROM quotes WHERE owner_sub = ?", (owner,)
@@ -470,7 +503,7 @@ async def create_quote(
 async def update_quote(
     quote_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
@@ -478,7 +511,7 @@ async def update_quote(
         return error("Dados inválidos.")
     owner = user["sub"]
     quote = conn.execute(
-        "SELECT id, number, status, crm_stage, company_id FROM quotes WHERE id = ? AND owner_sub = ?",
+        "SELECT id, number, status, crm_stage, company_id, converted_invoice_id FROM quotes WHERE id = ? AND owner_sub = ?",
         (quote_id, owner),
     ).fetchone()
     if quote is None:
@@ -531,6 +564,8 @@ async def update_quote(
         number = str(body.get("number") or "").strip().upper()[:40]
         if not number:
             return error("Informe o número do orçamento.")
+        if number != quote["number"] and _number_taken(conn, owner, number, quote_id):
+            return error(f"Já existe um orçamento com o número {number}.", 409)
         updates.append("number = ?")
         values.append(number)
     if "valid_until" in body:
@@ -542,6 +577,14 @@ async def update_quote(
         values.append(str(body["notes"]).strip() if body.get("notes") else None)
     if isinstance(body.get("items"), list):
         items = normalize_items(body.get("items"))
+        if quote["converted_invoice_id"]:
+            # A fatura e a baixa de estoque foram feitas com os itens atuais.
+            if not _same_items(conn, owner, quote_id, items):
+                return error(
+                    "Este orçamento já tem fatura: os itens não podem mudar. "
+                    "Exclua a fatura antes (estornando recebimentos, se houver).",
+                    409,
+                )
         next_status = body.get("status") or quote["status"]
         if not items and next_status != "draft":
             return error("Adicione pelo menos um item ao orçamento.")
@@ -609,7 +652,7 @@ async def update_quote(
 @router.get("/api/quote-notes")
 def list_quote_notes(
     quote_id: str | None = None,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     owner = user["sub"]
@@ -631,7 +674,7 @@ def list_quote_notes(
 @router.post("/api/quote-notes")
 async def create_quote_note(
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
@@ -674,7 +717,7 @@ async def create_quote_note(
 async def delete_quote(
     quote_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
@@ -682,10 +725,30 @@ async def delete_quote(
         return error('Digite "apagar" para confirmar a exclusão.')
     owner = user["sub"]
     existing = conn.execute(
-        "SELECT id FROM quotes WHERE id = ? AND owner_sub = ?", (quote_id, owner)
+        "SELECT id, converted_invoice_id FROM quotes WHERE id = ? AND owner_sub = ?",
+        (quote_id, owner),
     ).fetchone()
     if existing is None:
         return error("Orçamento não encontrado.", 404)
+    if existing["converted_invoice_id"]:
+        return error("Este orçamento já tem fatura. Exclua a fatura antes de apagá-lo.", 409)
+    running = [
+        job["name"]
+        for job in production_jobs_to_remove(conn, owner, quote_id)
+        if job["stage"] != "done" and not is_cancelled(job["status"])
+    ]
+    if running:
+        return error(
+            f"Este orçamento tem job em produção: {', '.join(running[:3])}. "
+            "Volte o orçamento para uma fase anterior (ou cancele o job) antes de apagá-lo.",
+            409,
+        )
+    # Jobs concluídos ou cancelados são histórico: ficam, sem o vínculo.
+    conn.execute(
+        "UPDATE print_jobs SET quote_id = NULL WHERE quote_id = ? AND owner_sub = ?",
+        (quote_id, owner),
+    )
+    conn.execute("DELETE FROM quote_notes WHERE quote_id = ? AND owner_sub = ?", (quote_id, owner))
     conn.execute("DELETE FROM quote_items WHERE quote_id = ? AND owner_sub = ?", (quote_id, owner))
     conn.execute("DELETE FROM quotes WHERE id = ? AND owner_sub = ?", (quote_id, owner))
     return {"ok": True}
@@ -785,7 +848,7 @@ def invoice_from_quote(
 @router.post("/api/quotes/{quote_id}/convert")
 def convert_quote(
     quote_id: str,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     result = invoice_from_quote(conn, user["sub"], quote_id, finalize=True)
@@ -800,7 +863,7 @@ def convert_quote(
 async def quote_deposit(
     quote_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     """Sinal do orçamento aprovado: cria a fatura parcelada (entrada = sinal) e já

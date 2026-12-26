@@ -11,7 +11,17 @@ from fastapi.responses import JSONResponse
 
 from ..auth import current_user
 from ..db import db_dep
-from ._common import confirmed, error, flag, json_body, new_id, now_ms, num, text
+from ._common import (
+    company_ref,
+    error,
+    json_body,
+    kept_text,
+    new_id,
+    now_ms,
+    num,
+    required_text,
+    text,
+)
 
 router = APIRouter()
 
@@ -95,6 +105,14 @@ def spool_cost_per_gram(spool_price: Any, spool_weight_g: Any) -> float | None:
     return price / weight
 
 
+NEGATIVE_MESSAGE = "Estoque, mínimo, máximo e custo não podem ser negativos."
+
+
+def _has_negative(body: dict) -> bool:
+    keys = ("current_stock", "minimum_stock", "maximum_stock", "cost_per_unit", "reorder_point")
+    return any((num(body.get(key), 0.0) or 0.0) < 0 for key in keys)
+
+
 def map_material(row: sqlite3.Row) -> dict:
     return {
         "id": row["id"],
@@ -141,7 +159,7 @@ def map_production_log(row: sqlite3.Row) -> dict:
 
 
 @router.get("/api/customers")
-def list_customers(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)):
+def list_customers(conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)):
     rows = conn.execute(
         "SELECT id, company_id, contact_id, name, email, phone, address, created_at, updated_at "
         "FROM customers WHERE owner_sub = ? ORDER BY created_at DESC, id DESC",
@@ -154,25 +172,35 @@ def list_customers(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depe
 async def update_customer(
     customer_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
     if not isinstance(body, dict):
-        return error("Invalid data.")
+        return error("Dados inválidos.")
+    owner = user["sub"]
+    row = conn.execute(
+        "SELECT company_id, contact_id, name, email, phone, address FROM customers "
+        "WHERE id = ? AND owner_sub = ?",
+        (customer_id, owner),
+    ).fetchone()
+    if row is None:
+        return error("Cliente não encontrado.", 404)
+    name, problem = required_text(body, "name", row["name"], "Informe o nome do cliente.")
+    if problem:
+        return error(problem)
+    has_company, company_id = company_ref(body)
     conn.execute(
         "UPDATE customers SET company_id = ?, contact_id = ?, name = ?, email = ?, phone = ?, "
         "address = ?, updated_at = ? WHERE id = ? AND owner_sub = ?",
         (
-            body.get("company_id"),
-            body.get("contact_id"),
-            body.get("name"),
-            body.get("email"),
-            body.get("phone"),
-            body.get("address"),
+            company_id if has_company else row["company_id"],
+            kept_text(body, "contact_id", row["contact_id"]),
+            name,
+            *(kept_text(body, key, row[key]) for key in ("email", "phone", "address")),
             now_ms(),
             customer_id,
-            user["sub"],
+            owner,
         ),
     )
     return {"ok": True}
@@ -181,7 +209,7 @@ async def update_customer(
 @router.delete("/api/customers/{customer_id}")
 def delete_customer(
     customer_id: str,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     conn.execute("DELETE FROM customers WHERE id = ? AND owner_sub = ?", (customer_id, user["sub"]))
@@ -192,7 +220,7 @@ def delete_customer(
 
 
 @router.get("/api/expenses")
-def list_expenses(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)):
+def list_expenses(conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)):
     rows = conn.execute(
         "SELECT id, description, amount, category, date, receipt_url, created_at, updated_at "
         "FROM expenses WHERE owner_sub = ? ORDER BY created_at DESC, id DESC",
@@ -201,31 +229,59 @@ def list_expenses(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depen
     return {"expenses": [map_expense(row) for row in rows]}
 
 
+def _expense_fields(body: dict, row: sqlite3.Row | None) -> tuple[dict, str | None]:
+    """Campos da despesa validados; no PATCH, o que não veio mantém o valor de `row`."""
+    current = dict(row) if row is not None else {}
+    description, problem = required_text(
+        body, "description", current.get("description"), "Informe a descrição da despesa."
+    )
+    if problem:
+        return {}, problem
+    category, problem = required_text(
+        body, "category", current.get("category"), "Informe a categoria da despesa."
+    )
+    if problem:
+        return {}, problem
+    amount = num(body.get("amount", current.get("amount")))
+    if amount is None or amount <= 0:
+        return {}, "O valor da despesa deve ser maior que zero."
+    date = num(body.get("date", current.get("date")))
+    if date is None:
+        return {}, "Informe a data da despesa."
+    return {
+        "description": description,
+        "amount": amount,
+        "category": category,
+        "date": int(date),
+        "receipt_url": kept_text(body, "receipt_url", current.get("receipt_url")),
+    }, None
+
+
 @router.post("/api/expenses")
 async def create_expense(
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
-    if not isinstance(body, dict) or not all(
-        key in body for key in ("description", "amount", "category", "date")
-    ):
-        return error("Description, amount, category and date are required.")
+    if not isinstance(body, dict):
+        return error("Dados inválidos.")
+    expense, problem = _expense_fields(body, None)
+    if problem:
+        return error(problem)
     now = now_ms()
     expense_id = new_id()
-    receipt = text(body.get("receipt_url"))
     conn.execute(
         "INSERT INTO expenses (id, owner_sub, description, amount, category, date, receipt_url, "
         "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             expense_id,
             user["sub"],
-            body.get("description"),
-            body.get("amount"),
-            body.get("category"),
-            body.get("date"),
-            receipt,
+            expense["description"],
+            expense["amount"],
+            expense["category"],
+            expense["date"],
+            expense["receipt_url"],
             now,
             now,
         ),
@@ -234,11 +290,11 @@ async def create_expense(
         {
             "expense": {
                 "id": expense_id,
-                "description": body.get("description"),
-                "amount": body.get("amount"),
-                "category": body.get("category"),
-                "date": body.get("date"),
-                "receiptUrl": receipt,
+                "description": expense["description"],
+                "amount": expense["amount"],
+                "category": expense["category"],
+                "date": expense["date"],
+                "receiptUrl": expense["receipt_url"],
                 "createdAt": now,
                 "updatedAt": now,
             }
@@ -251,21 +307,31 @@ async def create_expense(
 async def update_expense(
     expense_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
     if not isinstance(body, dict):
-        return error("Invalid data.")
+        return error("Dados inválidos.")
+    row = conn.execute(
+        "SELECT description, amount, category, date, receipt_url FROM expenses "
+        "WHERE id = ? AND owner_sub = ?",
+        (expense_id, user["sub"]),
+    ).fetchone()
+    if row is None:
+        return error("Despesa não encontrada.", 404)
+    expense, problem = _expense_fields(body, row)
+    if problem:
+        return error(problem)
     conn.execute(
         "UPDATE expenses SET description = ?, amount = ?, category = ?, date = ?, "
         "receipt_url = ?, updated_at = ? WHERE id = ? AND owner_sub = ?",
         (
-            body.get("description"),
-            body.get("amount"),
-            body.get("category"),
-            body.get("date"),
-            body.get("receipt_url"),
+            expense["description"],
+            expense["amount"],
+            expense["category"],
+            expense["date"],
+            expense["receipt_url"],
             now_ms(),
             expense_id,
             user["sub"],
@@ -277,7 +343,7 @@ async def update_expense(
 @router.delete("/api/expenses/{expense_id}")
 def delete_expense(
     expense_id: str,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     conn.execute("DELETE FROM expenses WHERE id = ? AND owner_sub = ?", (expense_id, user["sub"]))
@@ -291,7 +357,7 @@ def delete_expense(
 def list_materials(
     filament_type: str | None = None,
     category: str | None = None,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     query = (
@@ -314,7 +380,7 @@ def list_materials(
 @router.post("/api/materials")
 async def create_material(
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
@@ -348,6 +414,8 @@ async def create_material(
         return error("O preço do rolo não pode ser negativo.")
     if spool_weight_g is not None and spool_weight_g < 0:
         return error("O peso do rolo não pode ser negativo.")
+    if _has_negative(body):
+        return error(NEGATIVE_MESSAGE)
     derived_cost = spool_cost_per_gram(spool_price, spool_weight_g) if is_filament else None
     now = now_ms()
     material_id = new_id()
@@ -442,12 +510,12 @@ async def create_material(
 async def update_material(
     material_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
     if not isinstance(body, dict):
-        return error("Invalid data.")
+        return error("Dados inválidos.")
     owner = user["sub"]
     existing = conn.execute(
         "SELECT name, category, unit, current_stock, minimum_stock, maximum_stock, cost_per_unit, "
@@ -483,6 +551,8 @@ async def update_material(
         return error("O preço do rolo não pode ser negativo.")
     if spool_weight_g is not None and spool_weight_g < 0:
         return error("O peso do rolo não pode ser negativo.")
+    if _has_negative(body):
+        return error(NEGATIVE_MESSAGE)
     # Com preço e peso do rolo, o custo por grama é sempre recalculado.
     derived_cost = spool_cost_per_gram(spool_price, spool_weight_g) if is_filament else None
     if is_filament:
@@ -532,13 +602,29 @@ async def update_material(
     return {"ok": True}
 
 
+MATERIAL_LINKS = (
+    ("material_lots", "compras/lotes"),
+    ("products", "produtos"),
+    ("print_jobs", "jobs"),
+    ("production_logs", "consumo de produção"),
+    ("production_lot_materials", "lotes de produção"),
+    ("stock_adjustments", "ajustes de saldo"),
+    ("nonconformances", "falhas de qualidade"),
+)
+
+
 @router.delete("/api/materials/{material_id}")
 def delete_material(
     material_id: str,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     owner = user["sub"]
+    material = conn.execute(
+        "SELECT 1 FROM materials WHERE id = ? AND owner_sub = ?", (material_id, owner)
+    ).fetchone()
+    if material is None:
+        return error("Material não encontrado.", 404)
     in_use = conn.execute(
         "SELECT 1 FROM product_components WHERE material_id = ? AND owner_sub = ? "
         "UNION ALL SELECT 1 FROM job_components WHERE material_id = ? AND owner_sub = ? LIMIT 1",
@@ -549,6 +635,20 @@ def delete_material(
             "Este material está na ficha técnica de um produto ou job. "
             "Remova o vínculo antes de excluí-lo.",
             409,
+        )
+    # Apagar o cadastro com compras ou consumo deixaria o histórico (e o custo dos
+    # produtos) apontando para um material que não existe mais.
+    links = [
+        label
+        for table, label in MATERIAL_LINKS
+        if conn.execute(
+            f"SELECT 1 FROM {table} WHERE material_id = ? AND owner_sub = ? LIMIT 1",
+            (material_id, owner),
+        ).fetchone()
+    ]
+    if links:
+        return error(
+            f"Este material não pode ser excluído porque tem histórico em: {', '.join(links)}.", 409
         )
     conn.execute(
         "DELETE FROM material_usages WHERE material_id = ? AND owner_sub = ?", (material_id, owner)
@@ -562,7 +662,7 @@ def delete_material(
 
 @router.get("/api/production-logs")
 def list_production_logs(
-    conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)
 ):
     rows = conn.execute(
         "SELECT id, print_job_id, material_id, material_lot_id, weight_used, duration_minutes, "
@@ -576,17 +676,23 @@ def list_production_logs(
 @router.delete("/api/production-logs/{log_id}")
 def delete_production_log(
     log_id: str,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     linked = conn.execute(
-        "SELECT nonconformance_id FROM production_logs WHERE id = ? AND owner_sub = ?",
+        "SELECT nonconformance_id, print_job_id FROM production_logs WHERE id = ? AND owner_sub = ?",
         (log_id, user["sub"]),
     ).fetchone()
     if linked is not None and linked["nonconformance_id"]:
         return error(
             "Esta saída é refugo de uma não conformidade. Apague o registro da falha "
             "para devolver o filamento.",
+            409,
+        )
+    if linked is not None and linked["print_job_id"]:
+        return error(
+            "Esta saída pertence a um job concluído. Volte o job de fase (ou edite as gramas "
+            "dele) para devolver o filamento ao estoque.",
             409,
         )
     conn.execute(

@@ -28,7 +28,7 @@ def _default_redirect(request: Request) -> str:
 
 @router.get("/api/gmail/settings")
 def get_settings(
-    request: Request, conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)
+    request: Request, conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)
 ):
     data = gm.public_settings(conn, user["sub"])
     data["defaultRedirectUri"] = _default_redirect(request)
@@ -37,7 +37,7 @@ def get_settings(
 
 @router.put("/api/gmail/settings")
 async def put_settings(
-    request: Request, conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)
+    request: Request, conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)
 ):
     body = await json_body(request)
     if not isinstance(body, dict):
@@ -68,7 +68,7 @@ async def put_settings(
 
 
 @router.post("/api/gmail/oauth/start")
-def oauth_start(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)):
+def oauth_start(conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)):
     try:
         return {"url": gm.authorization_url(conn, user["sub"])}
     except gm.GmailError as exc:
@@ -77,7 +77,7 @@ def oauth_start(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends
 
 @router.post("/api/gmail/oauth/exchange")
 async def oauth_exchange(
-    request: Request, conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)
+    request: Request, conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)
 ):
     body = await json_body(request)
     raw = text(body.get("code")) if isinstance(body, dict) else None
@@ -92,7 +92,7 @@ def oauth_callback(
     code: str | None = None,
     state: str | None = None,
     denied: str | None = Query(None, alias="error"),
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     try:
@@ -115,7 +115,7 @@ def oauth_callback(
 
 @router.post("/api/gmail/disconnect")
 def disconnect(
-    request: Request, conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)
+    request: Request, conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)
 ):
     gm.revoke(conn, user["sub"])
     return get_settings(request, conn, user)
@@ -123,7 +123,7 @@ def disconnect(
 
 @router.post("/api/gmail/check")
 def check_now(
-    request: Request, conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)
+    request: Request, conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)
 ):
     try:
         summary = gm.check(conn, user["sub"])

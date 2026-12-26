@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 import sqlite3
 import time
 import uuid
@@ -81,7 +82,7 @@ def _party_exists(conn: sqlite3.Connection, party_type: str, party_id: str, owne
 
 
 @router.get("/api/cash-accounts")
-def list_accounts(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)):
+def list_accounts(conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)):
     rows = conn.execute(
         """
         SELECT a.id, a.name, a.description, a.opening_balance, a.active,
@@ -104,7 +105,7 @@ def list_accounts(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depen
 @router.post("/api/cash-accounts")
 async def create_account(
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
@@ -148,7 +149,7 @@ async def create_account(
 async def update_account(
     account_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
@@ -195,7 +196,7 @@ async def update_account(
 @router.delete("/api/cash-accounts/{account_id}")
 def delete_account(
     account_id: str,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     used = conn.execute(
@@ -223,7 +224,7 @@ MOVEMENT_COLUMNS = (
 @router.get("/api/cash-movements")
 def list_movements(
     account_id: str | None = Query(default=None),
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     query = f"SELECT {MOVEMENT_COLUMNS} FROM cash_movements WHERE owner_sub = ?"
@@ -280,7 +281,7 @@ def _validate_movement(
 @router.post("/api/cash-movements")
 async def create_movement(
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     data, problem = _validate_movement(await json_body(request), conn, user)
@@ -312,14 +313,54 @@ async def create_movement(
     return JSONResponse({"cash_movement": map_movement(row)}, status_code=201)
 
 
+def _linked_change_problem(
+    conn: sqlite3.Connection, owner: str, movement_id: str, current: sqlite3.Row, data: dict
+) -> JSONResponse | None:
+    """Lançamento ligado a fatura ou conta a pagar: valor e tipo pertencem à origem.
+
+    Data, caixa, descrição e categoria continuam editáveis.
+    """
+    same_type = data["type"] == current["type"]
+    same_amount = abs(data["amount"] - float(current["amount"] or 0)) <= 0.005
+    same_party = (data["party_type"], data["party_id"]) == (current["party_type"], current["party_id"])
+    settlement = conn.execute(
+        "SELECT 1 FROM invoice_settlements WHERE cash_movement_id = ? AND owner_sub = ? LIMIT 1",
+        (movement_id, owner),
+    ).fetchone()
+    if settlement and not (same_type and same_amount and same_party):
+        return _error(
+            "Este lançamento é uma baixa de fatura. Para mudar valor, tipo ou cliente, "
+            "estorne a baixa e receba de novo.",
+            409,
+        )
+    refund = conn.execute(
+        "SELECT 1 FROM payables WHERE refund_movement_id = ? AND owner_sub = ? LIMIT 1",
+        (movement_id, owner),
+    ).fetchone()
+    if refund and not (same_type and same_amount):
+        return _error("Este lançamento é o estorno de uma conta a pagar: valor e tipo não mudam.", 409)
+    if not same_type and movement_locked_by_payable(conn, owner, movement_id):
+        return _error("Este lançamento é o pagamento de uma conta a pagar: o tipo não muda.", 409)
+    return None
+
+
 @router.patch("/api/cash-movements/{movement_id}")
 async def update_movement(
     movement_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     data, problem = _validate_movement(await json_body(request), conn, user)
+    if problem:
+        return problem
+    current = conn.execute(
+        "SELECT type, amount, party_type, party_id FROM cash_movements WHERE id = ? AND owner_sub = ?",
+        (movement_id, user["sub"]),
+    ).fetchone()
+    if current is None:
+        return _error("Lançamento não encontrado.", 404)
+    problem = _linked_change_problem(conn, user["sub"], movement_id, current, data)
     if problem:
         return problem
     cursor = conn.execute(
@@ -360,7 +401,7 @@ async def update_movement(
 async def delete_movement(
     movement_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     try:
@@ -398,7 +439,7 @@ MAX_BULK_DELETE = 500
 @router.post("/api/cash-movements/bulk-delete")
 async def bulk_delete_movements(
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     """Exclui vários lançamentos de uma vez (seleção com Ctrl/Shift no Fluxo).
@@ -488,10 +529,21 @@ def _export_csv(movements: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def _decode_csv(payload: bytes) -> str:
+    """O Excel em português salva CSV em Windows-1252, não em UTF-8."""
+    try:
+        return payload.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return payload.decode("cp1252", "replace")
+
+
 def _parse_amount(raw: str) -> float | None:
     cleaned = raw.replace("R$", "").strip().replace(" ", "")
     if not cleaned:
         return None
+    if re.fullmatch(r"[+-]?[1-9]\d{0,2}(\.\d{3})+", cleaned):
+        # "1.500" é mil e quinhentos (padrão brasileiro), não 1,5.
+        cleaned = cleaned.replace(".", "")
     last_comma = cleaned.rfind(",")
     last_dot = cleaned.rfind(".")
     normalized = (
@@ -528,7 +580,11 @@ def _parse_date(raw: str) -> int | None:
 
 
 def _parse_csv(text: str) -> list[dict]:
-    reader = csv.reader(io.StringIO(text.lstrip("\ufeff")))
+    text = text.lstrip("\ufeff")
+    # O Excel em português separa as colunas com ponto e vírgula.
+    first_line = next((line for line in text.splitlines() if line.strip()), "")
+    delimiter = ";" if first_line.count(";") > first_line.count(",") else ","
+    reader = csv.reader(io.StringIO(text), delimiter=delimiter)
     rows = [row for row in reader if any(cell.strip() for cell in row)]
     if len(rows) < 2:
         return []
@@ -577,7 +633,7 @@ def _parse_csv(text: str) -> list[dict]:
 def export_cash_movements_csv(
     account_id: str | None = Query(default=None),
     cash_account_id: str | None = Query(default=None),
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     account = account_id or cash_account_id
@@ -607,7 +663,7 @@ async def import_cash_movements(
     request: Request,
     account_id: str | None = Query(default=None),
     cash_account_id: str | None = Query(default=None),
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     owner = user["sub"]
@@ -616,7 +672,7 @@ async def import_cash_movements(
         return _error("Caixa não encontrado.", 404)
 
     payload = await request.body()
-    movements = _parse_csv(payload.decode("utf-8", "replace"))
+    movements = _parse_csv(_decode_csv(payload))
     if not movements:
         return _error("Nenhum lançamento válido encontrado no CSV.")
 

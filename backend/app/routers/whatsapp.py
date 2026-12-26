@@ -224,7 +224,7 @@ def _graph_error(data: Any) -> str:
 
 
 @router.get("/api/whatsapp/settings")
-def get_settings(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)):
+def get_settings(conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)):
     settings = read_settings(conn, user["sub"])
     return {"settings": public_settings(settings or DEFAULT_SETTINGS, settings is not None)}
 
@@ -232,7 +232,7 @@ def get_settings(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depend
 @router.put("/api/whatsapp/settings")
 async def put_settings(
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
@@ -287,7 +287,7 @@ async def put_settings(
 
 
 @router.post("/api/whatsapp/test")
-async def test_connection(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)):
+async def test_connection(conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)):
     settings = read_settings(conn, user["sub"])
     if settings and settings["provider"] == "openwa":
         if not api_ready(settings):
@@ -331,7 +331,7 @@ async def test_connection(conn: sqlite3.Connection = Depends(db_dep), user: dict
 
 
 @router.get("/api/whatsapp/templates")
-def list_templates(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)):
+def list_templates(conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)):
     rows = conn.execute(
         "SELECT id, name, body, meta_template_name, language, created_at, updated_at "
         "FROM whatsapp_templates WHERE owner_sub = ? ORDER BY name COLLATE NOCASE, id",
@@ -343,7 +343,7 @@ def list_templates(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depe
 @router.post("/api/whatsapp/templates")
 async def create_template(
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     fields, problem = _template_fields(await json_body(request))
@@ -369,7 +369,7 @@ async def create_template(
 async def update_template(
     template_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     fields, problem = _template_fields(await json_body(request))
@@ -389,7 +389,7 @@ async def update_template(
 @router.delete("/api/whatsapp/templates/{template_id}")
 def delete_template(
     template_id: str,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     conn.execute(
@@ -401,7 +401,7 @@ def delete_template(
 @router.post("/api/whatsapp/send")
 async def send_message(
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)

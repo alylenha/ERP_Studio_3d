@@ -135,7 +135,7 @@ def _get_photo(conn: sqlite3.Connection, owner: str, photo_id: str) -> sqlite3.R
 def list_photos(
     product_id: str | None = None,
     covers: int = 0,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     sql = f"SELECT {PHOTO_COLUMNS} FROM product_photos WHERE owner_sub = ?"
@@ -156,7 +156,7 @@ async def upload_photo(
     request: Request,
     purpose: str = "commercial",
     name: str | None = None,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     owner = user["sub"]
@@ -239,7 +239,7 @@ async def upload_photo(
 @router.get("/api/product-photos/{photo_id}/file")
 def photo_file(
     photo_id: str,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     row = _get_photo(conn, user["sub"], photo_id)
@@ -260,7 +260,7 @@ def photo_file(
 async def update_photo(
     photo_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
@@ -308,7 +308,7 @@ async def update_photo(
 async def move_photo(
     photo_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     """Troca a foto de lugar com a vizinha (direction -1 ou 1) na mesma finalidade."""
@@ -341,7 +341,7 @@ async def move_photo(
 @router.delete("/api/product-photos/{photo_id}")
 def delete_photo(
     photo_id: str,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     owner = user["sub"]

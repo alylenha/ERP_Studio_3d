@@ -210,7 +210,7 @@ def movement_locked_by_payable(conn: sqlite3.Connection, owner: str, movement_id
 
 
 @router.get("/api/payables")
-def list_payables(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)):
+def list_payables(conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)):
     rows = conn.execute(
         f"{PAYABLE_SELECT} ORDER BY CASE p.status WHEN 'open' THEN 0 ELSE 1 END, "
         "COALESCE(p.due_date, p.created_at) ASC, p.id ASC",
@@ -222,7 +222,7 @@ def list_payables(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depen
 @router.post("/api/payables")
 async def create_payable_route(
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
@@ -258,7 +258,7 @@ async def create_payable_route(
 async def update_payable(
     payable_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
@@ -305,7 +305,7 @@ async def update_payable(
 async def pay_payable_route(
     payable_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
@@ -324,7 +324,7 @@ async def pay_payable_route(
 @router.post("/api/payables/{payable_id}/reverse")
 def reverse_payable(
     payable_id: str,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     """Desfaz o pagamento: apaga a saída do caixa e a conta volta a ficar em aberto."""
@@ -352,7 +352,7 @@ def reverse_payable(
 async def delete_payable(
     payable_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)

@@ -59,7 +59,7 @@ def day_ms(year: int, month: int, day: int) -> int:
 
 
 @router.get("/api/recurring-invoices")
-def list_models(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)):
+def list_models(conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)):
     rows = conn.execute(
         f"SELECT {MODEL_COLUMNS} FROM recurring_invoices WHERE owner_sub = ? "
         "ORDER BY active DESC, name COLLATE NOCASE",
@@ -71,7 +71,7 @@ def list_models(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends
 @router.get("/api/recurring-invoices/occurrences")
 def list_occurrences(
     month: str | None = None,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     owner = user["sub"]
@@ -94,7 +94,7 @@ def list_occurrences(
 @router.post("/api/recurring-invoices")
 async def create_model(
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
@@ -152,7 +152,7 @@ async def create_model(
 @router.post("/api/recurring-invoices/generate")
 async def generate_month(
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
@@ -231,7 +231,7 @@ async def generate_month(
 async def update_model(
     model_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
@@ -305,7 +305,7 @@ async def update_model(
 async def delete_model(
     model_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)

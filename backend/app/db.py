@@ -204,6 +204,18 @@ MIGRATIONS = [
         [],
     ),
     (
+        # De onde saiu o filamento: "lot" (lote), "stock" (saldo sem lote) ou
+        # "shortfall" (faltou). As duas últimas não têm lote; sem a coluna não
+        # dava para saber quais gramas voltam ao estoque quando o job reabre.
+        "production_logs",
+        "source",
+        "ALTER TABLE production_logs ADD COLUMN source TEXT",
+        [
+            "UPDATE production_logs SET source = CASE WHEN material_lot_id IS NULL "
+            "THEN 'shortfall' ELSE 'lot' END WHERE source IS NULL"
+        ],
+    ),
+    (
         # Filamento perdido numa falha (refugo): ligado à não conformidade, não
         # ao job, para não voltar ao estoque quando o job muda de fase.
         "production_logs",
@@ -397,6 +409,12 @@ def _ensure_schema(conn: sqlite3.Connection, key: str) -> None:
         )
         # Orçamentos antigos criados a partir de prospecção entram em "Em contato".
         conn.execute("UPDATE quotes SET crm_stage = 'contact' WHERE crm_stage = 'prospecting'")
+        # Fatura excluída antes da correção deixava o orçamento preso como
+        # "faturado", sem poder gerar outra fatura.
+        conn.execute(
+            "UPDATE quotes SET converted_invoice_id = NULL WHERE converted_invoice_id IS NOT NULL "
+            "AND NOT EXISTS (SELECT 1 FROM invoices i WHERE i.id = quotes.converted_invoice_id)"
+        )
         # A aprovação deixou de existir: orçamentos antigos viram "Enviado".
         conn.execute("UPDATE quotes SET status = 'sent' WHERE status = 'approved'")
         conn.commit()
@@ -433,7 +451,12 @@ def get_db():
 
 
 def db_dep():
-    """Dependência do FastAPI: abre, devolve e fecha a conexão por requisição."""
+    """Dependência do FastAPI: abre, devolve e fecha a conexão por requisição.
+
+    Use sempre `Depends(db_dep, scope="function")`: assim o commit acontece ANTES
+    da resposta sair. No escopo padrão ("request") a tela recebia o "ok" antes de
+    o dado estar gravado, e uma falha no commit passava despercebida.
+    """
     with get_db() as conn:
         yield conn
 

@@ -26,13 +26,13 @@ def _ml_error(exc: ml.MLError):
 
 
 @router.get("/api/mercadolivre/settings")
-def get_settings(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)):
+def get_settings(conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)):
     return ml.public_settings(conn, user["sub"])
 
 
 @router.put("/api/mercadolivre/settings")
 async def put_settings(
-    request: Request, conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)
+    request: Request, conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)
 ):
     body = await json_body(request)
     if not isinstance(body, dict):
@@ -63,7 +63,7 @@ async def put_settings(
 
 
 @router.post("/api/mercadolivre/oauth/start")
-def oauth_start(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)):
+def oauth_start(conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)):
     try:
         return {"url": ml.authorization_url(conn, user["sub"])}
     except ml.MLError as exc:
@@ -72,7 +72,7 @@ def oauth_start(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends
 
 @router.post("/api/mercadolivre/oauth/exchange")
 async def oauth_exchange(
-    request: Request, conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)
+    request: Request, conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)
 ):
     body = await json_body(request)
     raw = text(body.get("code")) if isinstance(body, dict) else None
@@ -86,7 +86,7 @@ async def oauth_exchange(
 def oauth_callback(
     code: str | None = None,
     state: str | None = None,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     """Retorno direto, para quando a URL de retorno aponta para este ERP."""
@@ -107,7 +107,7 @@ def oauth_callback(
 
 
 @router.post("/api/mercadolivre/disconnect")
-def disconnect(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)):
+def disconnect(conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)):
     ml.update_settings(
         conn,
         user["sub"],
@@ -122,7 +122,7 @@ def disconnect(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(
 
 
 @router.post("/api/mercadolivre/sync")
-def sync_now(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)):
+def sync_now(conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)):
     try:
         summary = ml.sync(conn, user["sub"], reason="manual")
     except ml.MLError as exc:
@@ -131,7 +131,7 @@ def sync_now(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(cu
 
 
 @router.get("/api/mercadolivre/overview")
-def overview(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)):
+def overview(conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)):
     owner = user["sub"]
     orders = ml.open_orders(conn, owner)
     buckets = ml.deadline_buckets(orders, ml.br_today())
@@ -149,7 +149,7 @@ def overview(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(cu
 
 
 @router.get("/api/mercadolivre/links")
-def list_links(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)):
+def list_links(conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)):
     rows = conn.execute(
         "SELECT l.*, p.name AS product_name FROM ml_listing_links l "
         "LEFT JOIN products p ON p.id = l.product_id AND p.owner_sub = l.owner_sub "
@@ -175,7 +175,7 @@ def list_links(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(
 
 @router.put("/api/mercadolivre/links")
 async def put_link(
-    request: Request, conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)
+    request: Request, conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)
 ):
     body = await json_body(request)
     if not isinstance(body, dict):
@@ -201,7 +201,7 @@ async def put_link(
 
 @router.delete("/api/mercadolivre/links")
 async def delete_link(
-    request: Request, conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)
+    request: Request, conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)
 ):
     body = await json_body(request)
     if not isinstance(body, dict):
@@ -218,7 +218,7 @@ async def delete_link(
 
 @router.put("/api/notifications/ntfy")
 async def put_ntfy(
-    request: Request, conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)
+    request: Request, conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)
 ):
     body = await json_body(request)
     if not isinstance(body, dict):
@@ -248,7 +248,7 @@ async def put_ntfy(
 
 
 @router.post("/api/notifications/ntfy/test")
-def test_ntfy(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)):
+def test_ntfy(conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)):
     ok = ml.ntfy_publish(
         conn,
         user["sub"],
@@ -264,7 +264,7 @@ def test_ntfy(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(c
 
 
 @router.post("/api/notifications/ntfy/digest")
-def digest_now(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)):
+def digest_now(conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)):
     owner = user["sub"]
     ok = ml.send_digest(conn, owner, now_ms(), force=True)
     if not ok:

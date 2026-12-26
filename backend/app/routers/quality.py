@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from ..auth import current_user
 from ..db import db_dep
 from ..filament_usage import consume_fifo, release_nonconformance_usage
+from ..job_changes import is_cancelled
 from ..quality import (
     DEFECTS,
     DISPOSITIONS,
@@ -171,7 +172,7 @@ def options():
 
 @router.get("/api/nonconformances")
 def list_nonconformances(
-    conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)
 ):
     owner = user["sub"]
     rows = conn.execute(f"{NC_SELECT} ORDER BY n.occurred_at DESC, n.id DESC", (owner,)).fetchall()
@@ -182,7 +183,7 @@ def list_nonconformances(
 @router.post("/api/nonconformances", status_code=201)
 async def create_nonconformance(
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
@@ -271,7 +272,9 @@ async def create_nonconformance(
         consume_fifo(conn, owner, material_id, grams, now, nonconformance_id=nc_id, success=False)
 
     requeued = False
-    if job is not None and body.get("requeue") is True:
+    # Job cancelado não volta à fila por aqui: a falha é registrada e a reativação
+    # é uma decisão à parte, na Produção.
+    if job is not None and body.get("requeue") is True and not is_cancelled(job["status"]):
         current = job["stage"] or stage_for_status(job["status"])
         if current != "pending":
             apply_stage_move(conn, owner, job, "pending", now)
@@ -284,7 +287,7 @@ async def create_nonconformance(
 async def update_nonconformance(
     nc_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
@@ -382,7 +385,7 @@ async def update_nonconformance(
 async def delete_nonconformance(
     nc_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
@@ -410,7 +413,7 @@ def _ratio(part: float, whole: float) -> float | None:
 @router.get("/api/quality/summary")
 def quality_summary(
     days: int = Query(30, ge=1, le=365),
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     owner = user["sub"]

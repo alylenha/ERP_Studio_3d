@@ -5,6 +5,7 @@
 // orçamento (automática). O saldo, a reserva e o custo médio vêm do servidor.
 import { useMemo, useState, type FormEvent } from 'react'
 import type { FinishedStockItem, FinishedStockMove, PrintJob, Product, QuoteItem } from '../shared/types'
+import { localDate, numberText, parseNumber } from './number'
 import './finished-stock.css'
 
 type Request = <T>(url: string, init?: RequestInit) => Promise<T>
@@ -17,18 +18,7 @@ const qty = (value: number) =>
   new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 3 }).format(Number.isFinite(value) ? value : 0)
 const dateLabel = (value: number) =>
   new Intl.DateTimeFormat('pt-BR', { day: '2-digit', month: '2-digit', year: '2-digit' }).format(new Date(value))
-// Mesma regra do main.tsx: com vírgula, ponto é milhar; sem vírgula, ponto é decimal.
-const toNumber = (raw: string) => {
-  const text = String(raw).trim()
-  const cleaned = text.includes(',') ? text.replace(/\./g, '').replace(',', '.') : text
-  const parsed = Number(cleaned)
-  return text && Number.isFinite(parsed) ? parsed : NaN
-}
-const todayInput = () => {
-  const now = new Date()
-  now.setMinutes(now.getMinutes() - now.getTimezoneOffset())
-  return now.toISOString().slice(0, 10)
-}
+const todayInput = () => localDate()
 const initials = (name: string) =>
   name
     .split(/\s+/)
@@ -69,7 +59,7 @@ export function QuoteItemStockLine({
   value: string
   onChange: (value: string) => void
 }) {
-  const used = Math.max(0, Math.min(toNumber(value || '0') || 0, quantity))
+  const used = Math.max(0, Math.min(parseNumber(value || '0') || 0, quantity))
   const rest = Math.max(quantity - used, 0)
   return (
     <div className="quote-item-stock">
@@ -92,7 +82,7 @@ export function QuoteItemStockLine({
           : ' · tudo vai para a produção'}
       </small>
       {available > 0 && used < Math.min(available, quantity) && (
-        <button type="button" className="tiny-btn" onClick={() => onChange(String(Math.min(available, quantity)))}>
+        <button type="button" className="tiny-btn" onClick={() => onChange(numberText(Math.min(available, quantity)))}>
           Usar {qty(Math.min(available, quantity))}
         </button>
       )}
@@ -130,7 +120,7 @@ function EntryModal({
   const product = products.find((item) => item.id === productId)
   const stockRow = stock.find((item) => item.productId === productId)
   const [unitCost, setUnitCost] = useState(() =>
-    product ? String(stockRow?.averageCost || product.costPrice || '') : '',
+    product ? numberText(stockRow?.averageCost || product.costPrice || null) : '',
   )
   const [jobId, setJobId] = useState('')
   const [date, setDate] = useState(todayInput())
@@ -153,16 +143,16 @@ function EntryModal({
     setJobId('')
     const next = products.find((item) => item.id === id)
     const row = stock.find((item) => item.productId === id)
-    setUnitCost(next ? String(row?.averageCost || next.costPrice || '') : '')
+    setUnitCost(next ? numberText(row?.averageCost || next.costPrice || null) : '')
   }
 
   async function submit(event: FormEvent) {
     event.preventDefault()
     if (busy) return
-    const amount = toNumber(quantity)
+    const amount = parseNumber(quantity)
     if (!Number.isFinite(amount) || amount === 0) return setError('Informe a quantidade de peças.')
     if (kind !== 'adjust' && amount < 0) return setError('A entrada precisa de quantidade positiva.')
-    const cost = unitCost.trim() ? toNumber(unitCost) : NaN
+    const cost = unitCost.trim() ? parseNumber(unitCost) : NaN
     if (unitCost.trim() && (!Number.isFinite(cost) || cost < 0)) return setError('Custo unitário inválido.')
     setBusy(true)
     setError('')
@@ -171,7 +161,7 @@ function EntryModal({
       if (newProduct) {
         const name = newName.trim()
         if (!name) throw new Error('Informe o nome do item de revenda.')
-        const price = newPrice.trim() ? toNumber(newPrice) : 0
+        const price = newPrice.trim() ? parseNumber(newPrice) : 0
         const created = await request<{ product: Product }>('/api/products', {
           method: 'POST',
           body: JSON.stringify({

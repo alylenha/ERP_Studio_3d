@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from typing import Any
 
@@ -94,7 +95,7 @@ def map_product_component(row: sqlite3.Row) -> dict:
 
 
 @router.get("/api/products")
-def list_products(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)):
+def list_products(conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)):
     rows = conn.execute(
         f"{PRODUCT_SELECT} WHERE owner_sub = ? ORDER BY active DESC, name COLLATE NOCASE",
         (user["sub"],),
@@ -105,7 +106,7 @@ def list_products(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depen
 @router.post("/api/products")
 async def create_product(
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
@@ -128,6 +129,8 @@ async def create_product(
     cost_price = num(body.get("cost_price"), 0.0) or 0.0
     sell_price = num(body.get("sell_price"), 0.0) or 0.0
     margin_pct = num(body.get("margin_pct"), 0.0) or 0.0
+    if min(weight_g, print_hours, cost_price, sell_price) < 0:
+        return error("Peso, horas, custo e preço não podem ser negativos.")
     inputs = json_or(body.get("inputs"), {})
     breakdown = json_or(body.get("cost_breakdown"), [])
     label = text(body.get("version_label"))
@@ -204,7 +207,7 @@ async def create_product(
 async def update_product(
     product_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
@@ -248,11 +251,27 @@ async def update_product(
     return {"product": map_product(row)}
 
 
+# Só o que ainda vai usar o produto trava a exclusão. Job não entra: ele guarda a
+# própria cópia do nome, das gramas e dos agregados.
+PRODUCT_LINKS = (
+    (
+        "SELECT 1 FROM quote_items i JOIN quotes q ON q.id = i.quote_id AND q.owner_sub = i.owner_sub "
+        "WHERE i.owner_sub = ? AND i.product_id = ? AND q.converted_invoice_id IS NULL "
+        "AND q.crm_stage != 'lost' LIMIT 1",
+        "orçamento em aberto",
+    ),
+    (
+        "SELECT 1 FROM ml_listing_links WHERE owner_sub = ? AND product_id = ? LIMIT 1",
+        "anúncio do Mercado Livre",
+    ),
+)
+
+
 @router.delete("/api/products/{product_id}")
 async def delete_product(
     product_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
@@ -275,6 +294,17 @@ async def delete_product(
             "Dê baixa (acerto) antes de excluir, ou só desative o produto.",
             409,
         )
+    in_use = [
+        label
+        for query, label in PRODUCT_LINKS
+        if conn.execute(query, (owner, product_id)).fetchone()
+    ]
+    if in_use:
+        return error(
+            f"Este produto está em uso em: {', '.join(in_use)}. Remova o vínculo antes de "
+            "excluir, ou só desative o produto.",
+            409,
+        )
     conn.execute(
         "DELETE FROM product_versions WHERE product_id = ? AND owner_sub = ?", (product_id, owner)
     )
@@ -294,7 +324,7 @@ async def delete_product(
 @router.get("/api/product-components")
 def list_product_components(
     product_id: str | None = None,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     owner = user["sub"]
@@ -315,7 +345,7 @@ def list_product_components(
 @router.get("/api/product-versions")
 def list_product_versions(
     product_id: str | None = None,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     owner = user["sub"]
@@ -338,7 +368,7 @@ def list_product_versions(
 async def create_product_version(
     product_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
@@ -363,6 +393,8 @@ async def create_product_version(
     cost_price = num(body.get("cost_price"), 0.0) or 0.0
     sell_price = num(body.get("sell_price"), 0.0) or 0.0
     margin_pct = num(body.get("margin_pct"), 0.0) or 0.0
+    if min(weight_g, print_hours, cost_price, sell_price) < 0:
+        return error("Peso, horas, custo e preço não podem ser negativos.")
     inputs = json_or(body.get("inputs"), {})
     breakdown = json_or(body.get("cost_breakdown"), [])
     production_lot_id = text(body.get("production_lot_id"))
@@ -432,11 +464,31 @@ async def create_product_version(
     )
 
 
+def _version_specs(raw_inputs: Any, product: sqlite3.Row) -> dict[str, Any]:
+    """Peso, horas e filamento guardados na calculadora da versão."""
+    try:
+        inputs = json.loads(raw_inputs or "{}")
+    except (TypeError, ValueError):
+        inputs = {}
+    if not isinstance(inputs, dict):
+        inputs = {}
+    weight = num(inputs.get("weightG"))
+    pieces = max(num(inputs.get("pieces"), 1.0) or 1.0, 1.0)
+    hours = num(inputs.get("printHours"))
+    return {
+        "weight_g": weight if weight is not None else product["weight_g"],
+        "print_hours": hours / pieces if hours is not None else product["print_hours"],
+        "material_id": (
+            text(inputs.get("materialId")) if "materialId" in inputs else product["material_id"]
+        ),
+    }
+
+
 @router.post("/api/products/{product_id}/versions/{version_id}/activate")
 def activate_product_version(
     product_id: str,
     version_id: str,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     owner = user["sub"]
@@ -447,10 +499,19 @@ def activate_product_version(
     ).fetchone()
     if version is None:
         return error("Versão não encontrada.", 404)
+    product = conn.execute(
+        "SELECT weight_g, print_hours, material_id FROM products WHERE id = ? AND owner_sub = ?",
+        (product_id, owner),
+    ).fetchone()
+    if product is None:
+        return error("Produto não encontrado.", 404)
+    # Peso, horas e filamento também são da versão: sem isso o job usaria o preço
+    # de uma versão com as gramas de outra.
+    specs = _version_specs(version["inputs"], product)
     conn.execute(
         "UPDATE products SET cost_price = ?, sell_price = ?, margin_pct = ?, "
-        "current_version = ?, cost_breakdown = ?, production_lot_id = ?, updated_at = ? "
-        "WHERE id = ? AND owner_sub = ?",
+        "current_version = ?, cost_breakdown = ?, production_lot_id = ?, weight_g = ?, "
+        "print_hours = ?, material_id = ?, updated_at = ? WHERE id = ? AND owner_sub = ?",
         (
             version["cost_price"],
             version["sell_price"],
@@ -458,6 +519,9 @@ def activate_product_version(
             version["version"],
             version["cost_breakdown"],
             version["production_lot_id"],
+            specs["weight_g"],
+            specs["print_hours"],
+            specs["material_id"],
             now_ms(),
             product_id,
             owner,
@@ -471,7 +535,7 @@ def activate_product_version(
 async def delete_product_version(
     version_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)

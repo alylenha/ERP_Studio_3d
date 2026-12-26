@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 
 from ..auth import current_user
 from ..db import db_dep
-from ._common import company_ref, json_body, num
+from ._common import company_ref, json_body, num, text
 
 router = APIRouter()
 
@@ -194,8 +194,85 @@ INVOICE_COLUMNS = (
 )
 
 
+def _normalize_invoice_items(raw: Any) -> list[dict]:
+    items: list[dict] = []
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict):
+            continue
+        quantity = _number(item.get("quantity"), 0.0) or 0.0
+        unit_price = _number(item.get("unit_price"), 0.0) or 0.0
+        items.append(
+            {
+                "description": text(item.get("description")) or "",
+                "quantity": quantity,
+                "unit_price": unit_price,
+                "total": round(quantity * unit_price, 2),
+            }
+        )
+    return items
+
+
+def _items_sum(conn: sqlite3.Connection, owner: str, invoice_id: str) -> tuple[int, float]:
+    row = conn.execute(
+        "SELECT COUNT(*) AS items, COALESCE(SUM(total), 0) AS total FROM invoice_items "
+        "WHERE invoice_id = ? AND owner_sub = ?",
+        (invoice_id, owner),
+    ).fetchone()
+    return int(row["items"]), round(float(row["total"] or 0), 2)
+
+
+def _follow_items(
+    conn: sqlite3.Connection, owner: str, invoice_id: str, before: tuple[int, float]
+) -> JSONResponse | None:
+    """Mantém o total da fatura coerente depois de mexer nos itens.
+
+    `before` é (quantidade, soma) dos itens antes da mudança. Se o valor da fatura já
+    era a soma dos itens, ele acompanha a mudança. Se a fatura foi criada só com o
+    valor total, os itens detalham esse valor: ele só sobe quando os itens passam dele.
+    Em caso de erro nada fica gravado.
+    """
+    invoice = conn.execute(
+        "SELECT subtotal, tax_rate, total, status FROM invoices WHERE id = ? AND owner_sub = ?",
+        (invoice_id, owner),
+    ).fetchone()
+    if invoice is None:
+        return None
+    count, old_sum = before
+    new_sum = _items_sum(conn, owner, invoice_id)[1]
+    old_total = float(invoice["total"] or 0)
+    old_base = float(invoice["subtotal"] or 0) or old_total
+    follows = old_total <= CENT or (count > 0 and abs(old_sum - old_base) <= 0.011)
+    base = new_sum if follows else max(old_base, new_sum)
+    if abs(base - old_base) <= CENT:
+        return None
+    # Imposto (ou desconto) proporcional ao que a fatura já tinha.
+    if old_base > CENT and old_total > CENT:
+        total = round(base * old_total / old_base, 2)
+    else:
+        total = round(base * (1 + float(invoice["tax_rate"] or 0) / 100), 2)
+    problem = None
+    status = str(invoice["status"]).lower()
+    if status in PAID_STATUSES:
+        problem = "Esta fatura já está paga: os itens não podem mudar o valor. Estorne a baixa antes."
+    elif status == CANCELLED:
+        problem = "Esta fatura está cancelada. Reabra a fatura antes de mudar o valor dos itens."
+    elif _installment_count(conn, owner, invoice_id):
+        problem = "Esta fatura está parcelada. Volte o parcelamento para à vista antes de mudar o valor."
+    elif total < _received(conn, owner, invoice_id) - CENT:
+        problem = "O valor ficaria menor do que já foi recebido. Estorne a baixa antes."
+    if problem:
+        conn.rollback()
+        return _error(problem, 409)
+    conn.execute(
+        "UPDATE invoices SET subtotal = ?, total = ?, updated_at = ? WHERE id = ? AND owner_sub = ?",
+        (base, total, _now(), invoice_id, owner),
+    )
+    refresh_invoice(conn, owner, invoice_id)
+    return None
+
+
 @router.get("/api/invoices")
-def list_invoices(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)):
+def list_invoices(conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)):
     rows = conn.execute(
         f"SELECT {INVOICE_COLUMNS} FROM invoices WHERE owner_sub = ? "
         "ORDER BY created_at DESC, id DESC",
@@ -207,7 +284,7 @@ def list_invoices(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depen
 @router.post("/api/invoices")
 async def create_invoice(
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
@@ -221,6 +298,16 @@ async def create_invoice(
         return _error("Selecione um cliente cadastrado.")
     now = _now()
     invoice_id = str(uuid.uuid4())
+    items = _normalize_invoice_items(body.get("items"))
+    tax_rate = _number(body.get("tax_rate"), 0.0) or 0.0
+    subtotal = _number(body.get("subtotal"), 0.0) or 0.0
+    total = _number(body.get("total"), 0.0) or 0.0
+    if total < 0 or subtotal < 0:
+        return _error("O valor da fatura não pode ser negativo.")
+    if items and not total:
+        # Sem total informado, a fatura vale a soma dos itens (mais o imposto).
+        subtotal = subtotal or round(sum(item["total"] for item in items), 2)
+        total = round(subtotal * (1 + tax_rate / 100), 2)
     schedule: list[dict] = []
     plan = body.get("installments")
     if isinstance(plan, dict):
@@ -228,17 +315,17 @@ async def create_invoice(
             return _error("Uma fatura já paga não pode ser parcelada. Crie como não paga e baixe a entrada.")
         try:
             schedule = build_schedule(
-                _number(body.get("total"), 0.0) or 0.0, plan, body.get("issue_date") or now
+                total, plan, body.get("issue_date") or now
             )
         except PlanError as error:
             return _error(str(error))
     invoice = {
         "id": invoice_id,
-        "number": body.get("number"),
+        "number": str(body.get("number")).strip(),
         "company_id": company_id,
-        "subtotal": _number(body.get("subtotal"), 0.0),
-        "tax_rate": _number(body.get("tax_rate"), 0.0),
-        "total": _number(body.get("total"), 0.0),
+        "subtotal": subtotal,
+        "tax_rate": tax_rate,
+        "total": total,
         "status": body.get("status") or "draft",
         "issue_date": body.get("issue_date") or now,
         "due_date": schedule[0]["due_date"] if schedule else body.get("due_date"),
@@ -264,26 +351,22 @@ async def create_invoice(
     )
     if schedule:
         _write_schedule(conn, user["sub"], invoice_id, schedule, now)
-    items = body.get("items")
-    if isinstance(items, list):
-        for item in items:
-            quantity = _number(item.get("quantity"), 0.0) or 0.0
-            unit_price = _number(item.get("unit_price"), 0.0) or 0.0
-            conn.execute(
-                "INSERT INTO invoice_items (id, invoice_id, description, quantity, unit_price, "
-                "total, owner_sub, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    str(uuid.uuid4()),
-                    invoice_id,
-                    item.get("description") or "",
-                    quantity,
-                    unit_price,
-                    quantity * unit_price,
-                    user["sub"],
-                    now,
-                    now,
-                ),
-            )
+    for item in items:
+        conn.execute(
+            "INSERT INTO invoice_items (id, invoice_id, description, quantity, unit_price, "
+            "total, owner_sub, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                str(uuid.uuid4()),
+                invoice_id,
+                item["description"],
+                item["quantity"],
+                item["unit_price"],
+                item["total"],
+                user["sub"],
+                now,
+                now,
+            ),
+        )
     return JSONResponse(
         {
             "invoice": {
@@ -310,49 +393,83 @@ async def create_invoice(
 async def update_invoice(
     invoice_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
     if not isinstance(body, dict):
-        return _error("Invalid data.")
+        return _error("Dados inválidos.")
+    owner = user["sub"]
+    current = conn.execute(
+        f"SELECT {INVOICE_COLUMNS} FROM invoices WHERE id = ? AND owner_sub = ?", (invoice_id, owner)
+    ).fetchone()
+    if current is None:
+        return _error("Fatura não encontrada.", 404)
+    # Campo ausente mantém o que já estava salvo.
+    number = text(body["number"]) if "number" in body else current["number"]
+    if not number:
+        return _error("Informe o número da fatura.")
     has_company, company_id = company_ref(body)
     if not has_company:
-        row = conn.execute(
-            "SELECT company_id FROM invoices WHERE id = ? AND owner_sub = ?", (invoice_id, user["sub"])
-        ).fetchone()
-        company_id = row["company_id"] if row else None
-    current = conn.execute(
-        "SELECT total FROM invoices WHERE id = ? AND owner_sub = ?", (invoice_id, user["sub"])
-    ).fetchone()
-    if (
-        current is not None
-        and abs(float(current["total"] or 0) - (_number(body.get("total"), 0.0) or 0.0)) > 0.005
-        and _installment_count(conn, user["sub"], invoice_id)
-    ):
-        return _error(
-            "Esta fatura está parcelada. Volte o parcelamento para à vista antes de mudar o valor.",
-            409,
-        )
+        company_id = current["company_id"]
+    elif not company_id or conn.execute(
+        "SELECT 1 FROM companies WHERE id = ? AND owner_sub = ?", (company_id, owner)
+    ).fetchone() is None:
+        return _error("Selecione um cliente cadastrado.")
+    amounts: dict[str, float] = {}
+    for key in ("subtotal", "tax_rate", "total"):
+        value = _number(body[key]) if key in body else float(current[key] or 0)
+        if value is None or value < 0:
+            return _error("Informe um valor válido para a fatura.")
+        amounts[key] = value
+    received = _received(conn, owner, invoice_id)
+    current_status = str(current["status"]).lower()
+    status = text(body["status"]) if "status" in body else current["status"]
+    status = status or current["status"]
+    if str(status).lower() != current_status:
+        # Dinheiro só entra e sai pela baixa, pelo estorno e pelo cancelamento.
+        if str(status).lower() in PAID_STATUSES | {"partial"}:
+            return _error("Para marcar como paga, registre o recebimento na fatura.", 409)
+        if CANCELLED in (str(status).lower(), current_status):
+            return _error("Use Cancelar ou Reabrir para mudar esta fatura.", 409)
+        if received > CENT:
+            return _error("Esta fatura tem recebimento. Estorne a baixa antes de mudar o status.", 409)
+    if abs(float(current["total"] or 0) - amounts["total"]) > CENT:
+        if _installment_count(conn, owner, invoice_id):
+            return _error(
+                "Esta fatura está parcelada. Volte o parcelamento para à vista antes de mudar o valor.",
+                409,
+            )
+        if current_status in PAID_STATUSES:
+            return _error("Esta fatura já está paga. Estorne a baixa antes de mudar o valor.", 409)
+        if amounts["total"] < received - CENT:
+            return _error("O valor não pode ficar menor do que já foi recebido.", 409)
+    dates: dict[str, int | None] = {}
+    for key in ("issue_date", "due_date"):
+        if key in body:
+            parsed = _number(body[key])
+            dates[key] = int(parsed) if parsed is not None else None
+        else:
+            dates[key] = current[key]
     conn.execute(
         "UPDATE invoices SET number = ?, company_id = ?, subtotal = ?, tax_rate = ?, total = ?, "
-        "status = ?, issue_date = ?, due_date = ?, paid_date = ?, updated_at = ? "
-        "WHERE id = ? AND owner_sub = ?",
+        "status = ?, issue_date = ?, due_date = ?, updated_at = ? WHERE id = ? AND owner_sub = ?",
         (
-            body.get("number"),
+            number,
             company_id,
-            _number(body.get("subtotal"), 0.0),
-            _number(body.get("tax_rate"), 0.0),
-            _number(body.get("total"), 0.0),
-            body.get("status"),
-            body.get("issue_date"),
-            body.get("due_date"),
-            body.get("paid_date"),
+            amounts["subtotal"],
+            amounts["tax_rate"],
+            amounts["total"],
+            status,
+            dates["issue_date"] or current["issue_date"],
+            dates["due_date"],
             _now(),
             invoice_id,
-            user["sub"],
+            owner,
         ),
     )
+    if received > CENT:
+        refresh_invoice(conn, owner, invoice_id)
     return {"ok": True}
 
 
@@ -360,7 +477,7 @@ async def update_invoice(
 async def delete_invoice(
     invoice_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     try:
@@ -403,6 +520,16 @@ async def delete_invoice(
     from .finished_stock import return_for_invoice
 
     return_for_invoice(conn, owner, invoice_id, _now())
+    # O orçamento volta a poder ser faturado. Card em "Finalizado" retorna para a
+    # produção (se ainda tem job) ou para "Fechado".
+    conn.execute(
+        "UPDATE quotes SET converted_invoice_id = NULL, updated_at = ?, "
+        "crm_stage = CASE WHEN crm_stage != 'billed' THEN crm_stage "
+        "WHEN EXISTS (SELECT 1 FROM print_jobs j WHERE j.quote_id = quotes.id "
+        "AND j.owner_sub = quotes.owner_sub AND j.cancelled_at IS NULL) THEN 'producing' "
+        "ELSE 'closed' END WHERE converted_invoice_id = ? AND owner_sub = ?",
+        (_now(), invoice_id, owner),
+    )
     conn.execute("DELETE FROM invoices WHERE id = ? AND owner_sub = ?", (invoice_id, owner))
     return {"ok": True}
 
@@ -412,7 +539,7 @@ async def delete_invoice(
 
 @router.get("/api/invoice-items")
 def list_invoice_items(
-    conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)
 ):
     rows = conn.execute(
         "SELECT id, invoice_id, description, quantity, unit_price, total, created_at, updated_at "
@@ -425,7 +552,7 @@ def list_invoice_items(
 @router.post("/api/invoice-items")
 async def create_invoice_item(
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
@@ -440,15 +567,22 @@ async def create_invoice_item(
     description = str(body.get("description") or "").strip()
     if not description:
         return _error("Informe a descrição do item.")
-    quantity = _number(body.get("quantity"), 1.0) or 1.0
-    unit_price = _number(body.get("unit_price"), 0.0) or 0.0
+    quantity = _number(body.get("quantity", 1.0))
+    unit_price = _number(body.get("unit_price", 0.0))
+    if quantity is None or quantity <= 0 or unit_price is None or unit_price < 0:
+        return _error("Informe quantidade e valor válidos para o item.")
+    line_total = round(quantity * unit_price, 2)
+    before = _items_sum(conn, user["sub"], invoice_id)
     now = _now()
     item_id = str(uuid.uuid4())
     conn.execute(
         "INSERT INTO invoice_items (id, invoice_id, description, quantity, unit_price, total, "
         "owner_sub, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (item_id, invoice_id, description, quantity, unit_price, quantity * unit_price, user["sub"], now, now),
+        (item_id, invoice_id, description, quantity, unit_price, line_total, user["sub"], now, now),
     )
+    problem = _follow_items(conn, user["sub"], invoice_id, before)
+    if problem:
+        return problem
     return JSONResponse(
         {
             "invoice_item": {
@@ -457,7 +591,7 @@ async def create_invoice_item(
                 "description": description,
                 "quantity": quantity,
                 "unitPrice": unit_price,
-                "total": quantity * unit_price,
+                "total": line_total,
                 "createdAt": now,
                 "updatedAt": now,
             }
@@ -470,38 +604,60 @@ async def create_invoice_item(
 async def update_invoice_item(
     item_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
     if not isinstance(body, dict):
-        return _error("Invalid data.")
+        return _error("Dados inválidos.")
+    owner = user["sub"]
+    item = conn.execute(
+        "SELECT invoice_id, description, quantity, unit_price FROM invoice_items "
+        "WHERE id = ? AND owner_sub = ?",
+        (item_id, owner),
+    ).fetchone()
+    if item is None:
+        return _error("Item não encontrado.", 404)
+    description = text(body["description"]) if "description" in body else item["description"]
+    if not description:
+        return _error("Informe a descrição do item.")
+    quantity = _number(body.get("quantity", item["quantity"]))
+    unit_price = _number(body.get("unit_price", item["unit_price"]))
+    if quantity is None or quantity <= 0 or unit_price is None or unit_price < 0:
+        return _error("Informe quantidade e valor válidos para o item.")
+    before = _items_sum(conn, owner, item["invoice_id"])
     conn.execute(
         "UPDATE invoice_items SET description = ?, quantity = ?, unit_price = ?, total = ?, "
         "updated_at = ? WHERE id = ? AND owner_sub = ?",
         (
-            body.get("description"),
-            _number(body.get("quantity"), 0.0),
-            _number(body.get("unit_price"), 0.0),
-            _number(body.get("total"), 0.0),
+            description,
+            quantity,
+            unit_price,
+            # O total é sempre quantidade × unitário, nunca o que vier na requisição.
+            round(quantity * unit_price, 2),
             _now(),
             item_id,
-            user["sub"],
+            owner,
         ),
     )
-    return {"ok": True}
+    return _follow_items(conn, owner, item["invoice_id"], before) or {"ok": True}
 
 
 @router.delete("/api/invoice-items/{item_id}")
 def delete_invoice_item(
     item_id: str,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
-    conn.execute(
-        "DELETE FROM invoice_items WHERE id = ? AND owner_sub = ?", (item_id, user["sub"])
-    )
-    return {"ok": True}
+    owner = user["sub"]
+    item = conn.execute(
+        "SELECT invoice_id FROM invoice_items WHERE id = ? AND owner_sub = ?", (item_id, owner)
+    ).fetchone()
+    if item is None:
+        return _error("Item não encontrado.", 404)
+    before = _items_sum(conn, owner, item["invoice_id"])
+    conn.execute("DELETE FROM invoice_items WHERE id = ? AND owner_sub = ?", (item_id, owner))
+    return _follow_items(conn, owner, item["invoice_id"], before) or {"ok": True}
 
 
 # ------------------------------------------------------------- parcelas
@@ -509,7 +665,7 @@ def delete_invoice_item(
 
 @router.get("/api/invoice-installments")
 def list_installments(
-    conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)
 ):
     rows = conn.execute(
         "SELECT id, invoice_id, seq, amount, due_date, is_down_payment, status, paid_date, "
@@ -523,7 +679,7 @@ def list_installments(
 async def set_installments(
     invoice_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     """Ajusta o parcelamento enquanto nada foi recebido. count 1 = à vista."""
@@ -576,7 +732,7 @@ async def set_installments(
 
 @router.get("/api/invoice-settlements")
 def list_settlements(
-    conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)
 ):
     rows = conn.execute(
         "SELECT id, invoice_id, cash_movement_id, amount, installment_id, created_at "
@@ -779,7 +935,7 @@ def settle(
 async def settle_invoice(
     invoice_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
@@ -804,7 +960,7 @@ async def settle_invoice(
 async def reverse_invoice(
     invoice_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     """Estorna uma baixa: a indicada em `settlement_id` ou a última da fatura."""
@@ -854,7 +1010,7 @@ async def reverse_invoice(
 @router.post("/api/invoices/{invoice_id}/cancel")
 def cancel_invoice(
     invoice_id: str,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     """Cancela o que falta receber. O que já entrou no caixa continua lá."""
@@ -879,7 +1035,7 @@ def cancel_invoice(
 @router.post("/api/invoices/{invoice_id}/reopen")
 def reopen_invoice(
     invoice_id: str,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     owner = user["sub"]

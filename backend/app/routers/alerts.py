@@ -18,7 +18,7 @@ from fastapi import APIRouter, Depends
 from ..auth import current_user
 from ..db import db_dep
 from . import ai as ai_router
-from ._common import error, now_ms
+from ._common import error, now_ms, start_of_today_br
 
 router = APIRouter()
 
@@ -59,7 +59,7 @@ def plural(count: int, one: str, many: str) -> str:
 
 
 def days_between(earlier: float, later: float) -> int:
-    return max(0, int((later - earlier) // DAY_MS))
+    return max(0, int((start_of_today_br(later) - start_of_today_br(earlier)) // DAY_MS))
 
 
 def _alert(
@@ -183,7 +183,7 @@ def stock_alerts(conn: sqlite3.Connection, owner: str, now: int) -> list[dict]:
         "LEFT JOIN materials m ON m.id = l.material_id AND m.owner_sub = l.owner_sub "
         "WHERE l.owner_sub = ? AND l.status = 'ordered' AND l.expected_at IS NOT NULL "
         "AND l.expected_at < ? ORDER BY l.expected_at",
-        (owner, now),
+        (owner, start_of_today_br(now)),
     ).fetchall()
     if late_orders:
         alerts.append(
@@ -266,9 +266,11 @@ def _receivables(conn: sqlite3.Connection, owner: str) -> list[dict]:
 def finance_alerts(conn: sqlite3.Connection, owner: str, now: int) -> list[dict]:
     alerts: list[dict] = []
     soon = now + DUE_SOON_DAYS * DAY_MS
+    # Vencimento é por dia: o que vence hoje ainda não está vencido.
+    today = start_of_today_br(now)
 
     receivables = _receivables(conn, owner)
-    overdue_in = sorted((r for r in receivables if r["due"] < now), key=lambda r: r["due"])
+    overdue_in = sorted((r for r in receivables if r["due"] < today), key=lambda r: r["due"])
     if overdue_in:
         total = sum(r["amount"] for r in overdue_in)
         oldest = days_between(overdue_in[0]["due"], now)
@@ -297,8 +299,8 @@ def finance_alerts(conn: sqlite3.Connection, owner: str, now: int) -> list[dict]
         "ORDER BY p.due_date",
         (owner,),
     ).fetchall()
-    overdue_out = [p for p in payables if float(p["due_date"]) < now]
-    due_out = [p for p in payables if now <= float(p["due_date"]) <= soon]
+    overdue_out = [p for p in payables if float(p["due_date"]) < today]
+    due_out = [p for p in payables if today <= float(p["due_date"]) <= soon]
 
     def payable_line(row: sqlite3.Row, verb: str) -> str:
         who = f" · {row['supplier']}" if row["supplier"] else ""
@@ -430,7 +432,7 @@ def operations_alerts(conn: sqlite3.Connection, owner: str, now: int) -> list[di
             "WHERE owner_sub = ? AND status = 'open' ORDER BY occurred_at",
             (owner,),
         ).fetchall()
-        late_nc = [n for n in open_nc if n["action_due"] is not None and float(n["action_due"]) < now]
+        late_nc = [n for n in open_nc if n["action_due"] is not None and float(n["action_due"]) < start_of_today_br(now)]
         if late_nc:
             alerts.append(
                 _alert(
@@ -587,7 +589,7 @@ def _counts(alerts: list[dict]) -> dict:
 
 
 @router.get("/api/ai/alerts")
-def list_alerts(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)):
+def list_alerts(conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)):
     alerts = compute_alerts(conn, user["sub"])
     settings = ai_router.read_settings(conn, user["sub"])
     return {
@@ -600,7 +602,7 @@ def list_alerts(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends
 
 @router.post("/api/ai/alerts/analyze")
 async def analyze_alerts(
-    conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)
 ):
     settings = ai_router.read_settings(conn, user["sub"])
     if not settings:

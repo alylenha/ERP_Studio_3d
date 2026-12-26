@@ -226,7 +226,7 @@ def map_stock(row: sqlite3.Row, reserved_qty: float, avg: float) -> dict:
 
 @router.get("/api/finished-stock")
 def list_finished_stock(
-    conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)
 ):
     owner = user["sub"]
     rows = conn.execute(
@@ -281,7 +281,7 @@ MOVE_SELECT = (
 @router.get("/api/finished-stock/moves")
 def list_finished_stock_moves(
     product_id: str | None = None,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     query = MOVE_SELECT
@@ -298,7 +298,7 @@ def list_finished_stock_moves(
 @router.post("/api/finished-stock/moves")
 async def create_finished_stock_move(
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     """Entrada (produção/compra) ou acerto manual.
@@ -380,7 +380,7 @@ async def create_finished_stock_move(
 async def delete_finished_stock_move(
     move_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)

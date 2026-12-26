@@ -6,6 +6,7 @@
 // zerar. Lote esgotado não é reaberto: entrada nova é sempre uma compra nova.
 import { useEffect, useState, type FormEvent } from 'react'
 import type { Material, MaterialLot, StockAdjustment } from '../shared/types'
+import { numberText, parseNumber } from './number'
 import './stock-adjust.css'
 
 export type AdjustTarget =
@@ -34,15 +35,6 @@ async function call<T>(url: string, init?: RequestInit): Promise<T> {
   }
   if (!response.ok) throw new Error(body.error || 'A requisição falhou. Tente novamente.')
   return body
-}
-
-// Mesmo critério do resto do ERP: com vírgula, ponto é milhar; sem vírgula,
-// ponto é decimal.
-const parse = (raw: string) => {
-  const text = String(raw).trim()
-  const cleaned = text.includes(',') ? text.replace(/\./g, '').replace(',', '.') : text
-  const parsed = Number(cleaned)
-  return text && Number.isFinite(parsed) ? parsed : NaN
 }
 
 const fmt = (value: number) =>
@@ -79,14 +71,14 @@ export function StockAdjustModal({
   const current = isLot ? target.lot.remainingQuantity : target.material.currentStock
   const inLots = isLot ? 0 : stockInLots(target.material.id, target.lots)
   const isFilament = !isLot && target.material.category === 'filament'
-  const [quantity, setQuantity] = useState(closing ? '0' : String(current).replace('.', ','))
+  const [quantity, setQuantity] = useState(closing ? '0' : numberText(current))
   const [reason, setReason] = useState(closing ? 'spool_end' : 'count')
   const [notes, setNotes] = useState('')
   const [touched, setTouched] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
-  const next = parse(quantity)
+  const next = parseNumber(quantity)
   const delta = Number.isFinite(next) ? next - current : NaN
   const max = isLot ? target.lot.quantity : isFilament ? current : Infinity
   const min = isLot ? 0 : inLots

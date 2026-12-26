@@ -62,6 +62,7 @@ import {
   isCrmStage,
   crmStageIndex,
 } from '../shared/stages'
+import { localDate, numberText, parseNumber, toNumber } from './number'
 import { PricingWorkspace } from './pricing-defaults'
 import {
   computePricing,
@@ -169,6 +170,7 @@ type CreateKey =
   | 'recurring'
   | 'cash-account'
   | 'movement'
+  | 'payable'
   | 'company'
   | 'supplier'
   | 'production'
@@ -196,7 +198,7 @@ const HEADERS: Record<Module, { title: string; subtitle: string; action: string 
   financeiro: {
     title: 'Financeiro',
     subtitle: 'Faturas, lançamentos de caixa e contas em um único fluxo.',
-    action: 'Nova cobrança ou lançamento',
+    action: 'Novo lançamento',
   },
   crm: {
     title: 'CRM',
@@ -222,7 +224,8 @@ const HEADERS: Record<Module, { title: string; subtitle: string; action: string 
 
 const ACTIONS: Record<Module, CreateKey | null> = {
   dashboard: null,
-  financeiro: 'invoices',
+  // O botão do Financeiro depende da aba: ver financeAction.
+  financeiro: null,
   crm: null,
   production: 'production',
   inventory: 'inventory',
@@ -359,12 +362,6 @@ const initials = (value: string) =>
 
 const lotUnitOf = (lots: MaterialLot[], lotId: string) =>
   lots.find((lot) => lot.id === lotId)?.unit ?? 'kg'
-
-const toNumber = (raw: string) => {
-  const cleaned = raw.includes(',') ? raw.replace(/\./g, '').replace(',', '.') : raw
-  const parsed = Number(cleaned)
-  return Number.isFinite(parsed) ? parsed : 0
-}
 
 // Nome padrão do filamento: marca + tipo + acabamento + cor, sem partes vazias.
 // O acabamento "comum" fica de fora (não diferencia nada).
@@ -587,7 +584,8 @@ type Field = {
   options?: { value: string; label: string }[]
   required?: boolean
   placeholder?: string
-  defaultValue?: string
+  // Função = calculado ao abrir a janela (datas): o ERP fica aberto por dias.
+  defaultValue?: string | (() => string)
   // Campo calculado a partir dos outros: aparece só para leitura e não é enviado
   // (o backend refaz a conta).
   computed?: (values: Record<string, string>) => string
@@ -598,7 +596,7 @@ type Field = {
   visible?: (values: Record<string, string>) => boolean
 }
 
-const today = () => new Date().toISOString().slice(0, 10)
+const today = () => localDate()
 const currentMonth = () => {
   const now = new Date()
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
@@ -648,7 +646,7 @@ const CREATE: Record<CreateKey, { title: string; endpoint: string; fields: Field
       { key: 'code', label: 'Prefixo do número', placeholder: 'REC', defaultValue: 'REC' },
       { key: 'amount', label: 'Valor mensal (R$)', type: 'number', required: true, placeholder: '0,00' },
       { key: 'due_day', label: 'Dia do vencimento', type: 'number', required: true, defaultValue: '10' },
-      { key: 'start_month', label: 'Mês inicial', type: 'month', required: true, defaultValue: currentMonth() },
+      { key: 'start_month', label: 'Mês inicial', type: 'month', required: true, defaultValue: currentMonth },
     ],
   },
   'cash-account': {
@@ -689,7 +687,19 @@ const CREATE: Record<CreateKey, { title: string; endpoint: string; fields: Field
         ],
       },
       { key: 'party_id', label: 'Cadastro', type: 'select', required: true },
-      { key: 'date', label: 'Data', type: 'date', required: true, defaultValue: today() },
+      { key: 'date', label: 'Data', type: 'date', required: true, defaultValue: today },
+    ],
+  },
+  payable: {
+    title: 'Nova conta a pagar',
+    endpoint: '/api/payables',
+    fields: [
+      { key: 'description', label: 'Descrição', required: true, placeholder: 'Energia de dezembro' },
+      { key: 'supplier_id', label: 'Fornecedor', type: 'select', required: true },
+      { key: 'amount', label: 'Valor (R$)', type: 'number', required: true, placeholder: '0,00' },
+      { key: 'due_date', label: 'Vencimento', type: 'date', required: true, defaultValue: today },
+      { key: 'category', label: 'Categoria', placeholder: 'Contas fixas, Serviços…' },
+      { key: 'notes', label: 'Observações' },
     ],
   },
   company: {
@@ -852,7 +862,7 @@ const CREATE: Record<CreateKey, { title: string; endpoint: string; fields: Field
     fields: [
       { key: 'material_id', label: 'Insumo', type: 'select', required: true },
       { key: 'quantity', label: 'Quantidade usada', type: 'number', required: true, placeholder: '1' },
-      { key: 'used_at', label: 'Data', type: 'date', defaultValue: today() },
+      { key: 'used_at', label: 'Data', type: 'date', defaultValue: today },
       { key: 'notes', label: 'Para quê', placeholder: 'Pintura do lote 12 (opcional)' },
     ],
   },
@@ -865,7 +875,7 @@ const CREATE: Record<CreateKey, { title: string; endpoint: string; fields: Field
       { key: 'supplier_id', label: 'Fornecedor', type: 'select' },
       { key: 'quantity', label: 'Quantidade comprada', type: 'number', required: true, placeholder: '1000' },
       { key: 'total_cost', label: 'Valor da compra (R$)', type: 'number', required: true, placeholder: '0,00' },
-      { key: 'purchased_at', label: 'Data da compra', type: 'date', defaultValue: today() },
+      { key: 'purchased_at', label: 'Data da compra', type: 'date', defaultValue: today },
       {
         key: 'status',
         label: 'Situação da entrega',
@@ -968,7 +978,9 @@ function CreateModal({
   const config = CREATE[configKey]
   const [values, setValues] = useState<Record<string, string>>(() =>
     Object.fromEntries(
-      config.fields.map((field) => [field.key, initialValues?.[field.key] ?? field.defaultValue ?? '']),
+      config.fields.map((field) => [field.key, initialValues?.[field.key] ??
+          (typeof field.defaultValue === 'function' ? field.defaultValue() : field.defaultValue) ??
+          '']),
     ),
   )
   const [busy, setBusy] = useState(false)
@@ -1003,9 +1015,9 @@ function CreateModal({
           ? {
               name: previous.name?.trim() ? previous.name : product.name,
               material_id: product.materialId ?? previous.material_id ?? '',
-              filament_used: product.weightG ? String(product.weightG) : previous.filament_used,
-              cost_price: String(product.costPrice),
-              sell_price: String(product.sellPrice),
+              filament_used: product.weightG ? numberText(product.weightG) : previous.filament_used,
+              cost_price: numberText(product.costPrice),
+              sell_price: numberText(product.sellPrice),
             }
           : {}),
       }))
@@ -1314,11 +1326,7 @@ const LOT_STATUS: Record<MaterialLot['status'], { label: string; tone: string }>
   cancelled: { label: 'Cancelado', tone: 'overdue' },
 }
 
-const dayInput = (value: number | null | undefined) => {
-  const date = value ? new Date(value) : new Date()
-  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000)
-  return local.toISOString().slice(0, 10)
-}
+const dayInput = (value: number | null | undefined) => localDate(value || new Date())
 
 const startOfToday = () => {
   const now = new Date()
@@ -1348,8 +1356,8 @@ function ReceiveLotModal({
   onClose: () => void
   onConfirm: (values: { quantity: number; totalCost: number; date: string }) => Promise<void>
 }) {
-  const [quantity, setQuantity] = useState(String(lot.quantity))
-  const [totalCost, setTotalCost] = useState(String(lot.totalCost).replace('.', ','))
+  const [quantity, setQuantity] = useState(numberText(lot.quantity))
+  const [totalCost, setTotalCost] = useState(numberText(lot.totalCost))
   const [date, setDate] = useState(today())
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -1786,9 +1794,9 @@ function QuoteItemsEditor({
     const wanted = toNumber(row?.quantity || '1') || 1
     updateItem(id, {
       productId,
-      fromStock: free > 0 ? String(Math.min(free, wanted)) : '',
+      fromStock: free > 0 ? numberText(Math.min(free, wanted)) : '',
       ...(product
-        ? { description: product.name, unitPrice: String(product.sellPrice) }
+        ? { description: product.name, unitPrice: numberText(product.sellPrice) }
         : {}),
     })
   }
@@ -1931,7 +1939,7 @@ function QuoteModal({
   const [number, setNumber] = useState(quote?.number ?? '')
   const [companyId, setCompanyId] = useState(quote?.partnerId ?? initialPartnerId ?? '')
   const [validUntil, setValidUntil] = useState(
-    quote?.validUntil ? new Date(quote.validUntil).toISOString().slice(0, 10) : '',
+    quote?.validUntil ? localDate(quote.validUntil) : '',
   )
   const [notes, setNotes] = useState(quote?.notes ?? '')
   const [items, setItems] = useState<QuoteDraftItem[]>(() =>
@@ -1940,10 +1948,10 @@ function QuoteModal({
           id: item.id,
           productId: item.productId ?? '',
           description: item.description,
-          quantity: String(item.quantity),
-          unitPrice: String(item.unitPrice),
-          fromStock: item.fromStock > 0 ? String(item.fromStock) : '',
-          discountPct: item.discountPct > 0 ? String(item.discountPct) : '',
+          quantity: numberText(item.quantity),
+          unitPrice: numberText(item.unitPrice),
+          fromStock: item.fromStock > 0 ? numberText(item.fromStock) : '',
+          discountPct: item.discountPct > 0 ? numberText(item.discountPct) : '',
         }))
       : [{ id: `qi-${Date.now()}`, productId: '', description: '', quantity: '1', unitPrice: '', fromStock: '', discountPct: '' }],
   )
@@ -2500,7 +2508,7 @@ function CashAccountEditModal({
 }) {
   const [name, setName] = useState(account.name)
   const [description, setDescription] = useState(account.description ?? '')
-  const [openingBalance, setOpeningBalance] = useState(String(account.openingBalance ?? 0))
+  const [openingBalance, setOpeningBalance] = useState(numberText(account.openingBalance ?? 0))
   const [status, setStatus] = useState<'active' | 'inactive'>(account.active ? 'active' : 'inactive')
 
   return (
@@ -2510,7 +2518,7 @@ function CashAccountEditModal({
         onClick={(event) => event.stopPropagation()}
         onSubmit={(event) => {
           event.preventDefault()
-          const parsedOpening = Number(String(openingBalance).replace(',', '.'))
+          const parsedOpening = parseNumber(openingBalance)
           onSave({
             name: name.trim(),
             description: description.trim() ? description.trim() : null,
@@ -3025,7 +3033,10 @@ function App() {
       : 'Sem cliente'
 
   const partyName = (movement: CashMovement) =>
-    movement.partyType === 'customer'
+    // Linha de extrato importada pode não ter cadastro vinculado.
+    !movement.partyId
+      ? 'Sem cadastro'
+      : movement.partyType === 'customer'
       ? companies.find((company) => company.id === movement.partyId)?.name ?? 'Cliente removido'
       : suppliers.find((supplier) => supplier.id === movement.partyId)?.name ?? 'Fornecedor removido'
 
@@ -3603,7 +3614,8 @@ function App() {
       sku: payload.sku,
       description: payload.description,
       weight_g: payload.inputs.weightG,
-      print_hours: payload.inputs.printHours,
+      // O tempo da calculadora é da mesa inteira; o do produto (e do job) é por peça.
+      print_hours: payload.inputs.printHours / Math.max(1, payload.inputs.pieces || 1),
       cost_price: payload.result.costPerPiece,
       sell_price: payload.result.salePrice,
       margin_pct: payload.result.effectiveMarginPct,
@@ -3810,7 +3822,7 @@ function App() {
       })
       await loadAll()
       setSelectedQuoteId(created.quote.id)
-      setError(`Orçamento ${created.quote.number} duplicado de ${quote.number}.`)
+      setNotice(`Orçamento ${created.quote.number} duplicado de ${quote.number}.`)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Não foi possível duplicar o orçamento.')
     } finally {
@@ -3825,7 +3837,7 @@ function App() {
       body: JSON.stringify(payload),
     })
     await loadAll()
-    setError(`Sinal de ${brl(payload.amount)} recebido. Fatura ${result.number} criada com o restante em aberto.`)
+    setNotice(`Sinal de ${brl(payload.amount)} recebido. Fatura ${result.number} criada com o restante em aberto.`)
   }
 
   async function convertQuote(quote: Quote) {
@@ -3839,7 +3851,7 @@ function App() {
       await loadAll()
       setFinanceView('cobrancas')
       setModule('financeiro')
-      setError(`Fatura ${result.number} criada em rascunho a partir do orçamento.`)
+      setNotice(`Fatura ${result.number} criada em rascunho a partir do orçamento.`)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Não foi possível gerar a fatura.')
     } finally {
@@ -3936,6 +3948,8 @@ function App() {
       if (field.visible && !field.visible(values)) continue
       const raw = values[field.key]?.trim() || field.autoValue?.(values).trim()
       if (!raw) continue
+      if (field.type === 'number' && Number.isNaN(parseNumber(raw)))
+        throw new Error(`O valor de "${field.label}" não é um número: ${raw}`)
       payload[field.key] =
         field.type === 'number'
           ? toNumber(raw)
@@ -4071,6 +4085,7 @@ function App() {
   async function addInvoiceItem(invoice: Invoice) {
     if (!itemDraft.description.trim() || busy) return
     setBusy(true)
+    setError('')
     try {
       await request('/api/invoice-items', {
         method: 'POST',
@@ -4378,7 +4393,7 @@ function App() {
           { label: 'Cliente', value: target.quote.partnerId ? companyName(target.quote.partnerId) : 'Sem cliente' },
           { label: 'Total', value: brl(target.quote.total) },
         ],
-        hint: 'O orçamento e os itens dele serão removidos. Faturas já geradas a partir dele continuam em Faturas.',
+        hint: 'O orçamento, os itens e as anotações dele serão removidos. Com fatura ou job em produção, ele não pode ser excluído.',
       }
     if (target.kind === 'product') {
       const product = target.product
@@ -4617,13 +4632,20 @@ function App() {
       </div>
     )
 
+  // Cada aba do Financeiro cria o que ela mostra; lançamento exige um caixa.
+  const financeAction: { key: CreateKey; label: string } =
+    financeView === 'cobrancas'
+      ? { key: 'invoices', label: 'Nova fatura' }
+      : financeView === 'apagar'
+        ? { key: 'payable', label: 'Nova conta a pagar' }
+        : financeView === 'contas' || !cashAccounts.length
+          ? { key: 'cash-account', label: 'Novo caixa' }
+          : { key: 'movement', label: 'Novo lançamento' }
   const actionKey: CreateKey | null =
-    module === 'financeiro' && financeView === 'contas' && !cashAccounts.length
-      ? 'cash-account'
-      : ACTIONS[module]
+    module === 'financeiro' ? financeAction.key : ACTIONS[module]
   const actionLabel =
-    module === 'financeiro' && financeView === 'contas' && !cashAccounts.length
-      ? 'Criar caixa'
+    module === 'financeiro'
+      ? financeAction.label
       : module === 'inventory'
         ? inventoryView === 'aggregates'
           ? 'Novo agregado'
@@ -4655,6 +4677,9 @@ function App() {
               onClick={() => {
                 setModule(item.id)
                 setSearch('')
+                // Aviso da tela anterior não acompanha a troca de módulo.
+                setError('')
+                setNotice('')
               }}
             >
               {item.label}
@@ -4703,11 +4728,6 @@ function App() {
           >
             <Icon name="gear" size={15} />
           </button>
-          <form method="post" action="/auth/freebuff/signout">
-            <button className="icon-btn" title="Sair">
-              <Icon name="logout" size={15} />
-            </button>
-          </form>
         </div>
       </header>
 
@@ -5854,7 +5874,7 @@ function App() {
                       </ul>
                     ) : (
                       <div className="list-empty">
-                        <p>Nenhuma conta a pagar. Compras do Estoque lançadas como "a pagar" aparecem aqui.</p>
+                        <p>Nenhuma conta a pagar. Crie uma conta ou lance uma compra do Estoque como "a pagar".</p>
                       </div>
                     )}
                   </section>
@@ -8993,8 +9013,8 @@ function App() {
                   unit: editingSupply.unit,
                   // Saldo não se edita aqui: use "Ajustar saldo" (fica registrado com motivo).
                   __hide: 'current_stock',
-                  minimum_stock: String(editingSupply.minimumStock),
-                  cost_per_unit: String(editingSupply.costPerUnit),
+                  minimum_stock: numberText(editingSupply.minimumStock),
+                  cost_per_unit: numberText(editingSupply.costPerUnit),
                   supplier: editingSupply.supplier ?? '',
                   location: editingSupply.location ?? '',
                 }
@@ -9011,7 +9031,7 @@ function App() {
                   name: editingRecurring.name,
                   partner_id: editingRecurring.partnerId,
                   code: editingRecurring.code,
-                  amount: String(editingRecurring.amount),
+                  amount: numberText(editingRecurring.amount),
                   due_day: String(editingRecurring.dueDay),
                   start_month: editingRecurring.startMonth,
                 }

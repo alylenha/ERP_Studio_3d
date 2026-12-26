@@ -184,7 +184,7 @@ def test_refugo_sobrevive_a_todas_as_mudancas_do_job(client):
     assert patched.status_code == 200
     assert stock(client, material["id"]) == pytest.approx(820)
 
-    assert client.delete(f"/api/print-jobs/{printing['id']}").status_code == 200
+    assert client.request("DELETE", f"/api/print-jobs/{printing['id']}", json={"confirmation": "apagar"}).status_code == 200
     # O job some e devolve as 100 g dele; as 80 g do refugo continuam baixadas.
     assert stock(client, material["id"]) == pytest.approx(920)
 

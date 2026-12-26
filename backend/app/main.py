@@ -16,6 +16,7 @@ import logging
 import os
 import secrets
 import sys
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -104,6 +105,33 @@ app = FastAPI(
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 
+# Senha errada: depois de AUTH_MAX_FAILURES tentativas em AUTH_WINDOW_S segundos, o
+# endereço espera AUTH_WINDOW_S antes de tentar de novo. Fica em memória: reiniciar o
+# servidor zera a contagem.
+AUTH_MAX_FAILURES = 10
+AUTH_WINDOW_S = 300.0
+_auth_failures: dict[str, list[float]] = {}
+
+
+def _auth_wait(address: str) -> int:
+    """Segundos que o endereço ainda precisa esperar (0 = liberado)."""
+    now = time.monotonic()
+    recent = [stamp for stamp in _auth_failures.get(address, []) if now - stamp < AUTH_WINDOW_S]
+    if not recent:
+        _auth_failures.pop(address, None)
+        return 0
+    _auth_failures[address] = recent
+    if len(recent) < AUTH_MAX_FAILURES:
+        return 0
+    return max(1, int(AUTH_WINDOW_S - (now - recent[-1])))
+
+
+def _auth_failed(address: str) -> None:
+    if len(_auth_failures) > 5000:  # teto de memória sob ataque de muitos endereços
+        _auth_failures.clear()
+    _auth_failures.setdefault(address, []).append(time.monotonic())
+
+
 def _unauthorized() -> JSONResponse:
     return JSONResponse(
         {"error": "Autenticação necessária."},
@@ -127,6 +155,14 @@ async def require_password(request: Request, call_next):
     if not expected or request.url.path == "/api/health":
         return await call_next(request)
 
+    address = request.client.host if request.client else "?"
+    wait = _auth_wait(address)
+    if wait:
+        return JSONResponse(
+            {"error": "Muitas tentativas de senha. Espere alguns minutos e tente de novo."},
+            status_code=429,
+            headers={"Retry-After": str(wait), "Cache-Control": "no-store"},
+        )
     header = request.headers.get("authorization", "")
     scheme, _, token = header.partition(" ")
     if scheme.lower() != "basic" or not token:
@@ -144,7 +180,9 @@ async def require_password(request: Request, call_next):
         secrets.compare_digest(user.encode("utf-8"), expected_user.encode("utf-8"))
         and secrets.compare_digest(password.encode("utf-8"), expected.encode("utf-8"))
     ):
+        _auth_failed(address)
         return _unauthorized()
+    _auth_failures.pop(address, None)
     return await call_next(request)
 
 
@@ -258,7 +296,7 @@ async def response_headers(request: Request, call_next):
 async def unhandled_error(request: Request, error: Exception):
     logger.exception("Erro não tratado em %s %s", request.method, request.url.path)
     return JSONResponse(
-        {"error": "Something went wrong. Please try again."}, status_code=500
+        {"error": "Algo deu errado. Tente de novo."}, status_code=500
     )
 
 
@@ -306,7 +344,7 @@ app.include_router(gmail.router)
     "/api/{path:path}", methods=["GET", "POST", "PATCH", "DELETE", "PUT"]
 )
 def api_not_found(path: str):
-    return JSONResponse({"error": "Endpoint not found."}, status_code=404)
+    return JSONResponse({"error": "Endereço não encontrado."}, status_code=404)
 
 
 def _is_public_file(path: str) -> bool:

@@ -146,7 +146,7 @@ def read_defaults(conn: sqlite3.Connection, owner: str) -> tuple[dict | None, in
 
 
 @router.get("/api/pricing/defaults")
-def get_defaults(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)):
+def get_defaults(conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)):
     defaults, updated_at = read_defaults(conn, user["sub"])
     return {"defaults": defaults, "updatedAt": updated_at}
 
@@ -154,7 +154,7 @@ def get_defaults(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depend
 @router.put("/api/pricing/defaults")
 async def put_defaults(
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body = await json_body(request)
@@ -175,7 +175,7 @@ async def put_defaults(
 
 
 @router.delete("/api/pricing/defaults")
-def delete_defaults(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)):
+def delete_defaults(conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)):
     """Volta aos valores de fábrica da calculadora."""
     conn.execute("DELETE FROM pricing_settings WHERE owner_sub = ?", (user["sub"],))
     return {"defaults": None, "updatedAt": None}

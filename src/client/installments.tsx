@@ -2,6 +2,7 @@
 // A conta espelha build_schedule do backend (Python e Worker), que é quem grava.
 import { useState, type FormEvent } from 'react'
 import type { InvoiceInstallment } from '../shared/types'
+import { parseNumber } from './number'
 
 const DAY_MS = 86_400_000
 export const MAX_INSTALLMENTS = 24
@@ -57,12 +58,6 @@ export function planFromInstallments(parts: InvoiceInstallment[], dueDate: numbe
     interval: String(interval),
     firstDue: isoFrom(sorted[0].dueDate),
   }
-}
-
-const parseNumber = (raw: string) => {
-  const cleaned = raw.includes(',') ? raw.replace(/\./g, '').replace(',', '.') : raw
-  const parsed = Number(cleaned.trim())
-  return Number.isFinite(parsed) ? parsed : NaN
 }
 
 const brl = (value: number) =>

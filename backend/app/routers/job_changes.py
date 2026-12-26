@@ -76,7 +76,7 @@ def _components_summary(conn: sqlite3.Connection, owner: str, job_id: str) -> st
 @router.get("/api/print-jobs/{job_id}/changes")
 def list_job_changes(
     job_id: str,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     rows = conn.execute(
@@ -91,7 +91,7 @@ def list_job_changes(
 @router.get("/api/print-jobs/{job_id}/impact")
 def get_job_impact(
     job_id: str,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     job = _load(conn, user["sub"], job_id)
@@ -104,7 +104,7 @@ def get_job_impact(
 async def revise_job(
     job_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
@@ -263,7 +263,7 @@ async def revise_job(
 async def cancel_job(
     job_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
@@ -314,7 +314,7 @@ async def cancel_job(
 async def reactivate_job(
     job_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)

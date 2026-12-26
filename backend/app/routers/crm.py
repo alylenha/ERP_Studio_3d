@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 
 from ..auth import current_user
 from ..db import db_dep
-from ._common import json_body
+from ._common import company_ref, json_body, kept_text, num, required_text
 
 router = APIRouter()
 
@@ -96,7 +96,7 @@ def map_deal(row: sqlite3.Row) -> dict:
 
 
 @router.get("/api/companies")
-def list_companies(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)):
+def list_companies(conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)):
     rows = conn.execute(
         "SELECT id, name, description, phone, email, address, created_at, updated_at FROM companies "
         "WHERE owner_sub = ? ORDER BY created_at DESC, id DESC",
@@ -108,13 +108,13 @@ def list_companies(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depe
 @router.post("/api/companies")
 async def create_company(
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
     name = body.get("name") if isinstance(body, dict) else None
     if not isinstance(name, str) or not name.strip():
-        return _error("Company name is required.")
+        return _error("Informe o nome do cliente.")
     now = _now()
     company_id = str(uuid.uuid4())
     description = _text(body.get("description"))
@@ -145,38 +145,79 @@ async def create_company(
 async def update_company(
     company_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
-    name = body.get("name") if isinstance(body, dict) else None
-    if not isinstance(name, str) or not name.strip():
-        return _error("Company name is required.")
-    phone, email, address = _company_contact(body)
+    if not isinstance(body, dict):
+        return _error("Dados inválidos.")
+    owner = user["sub"]
+    row = conn.execute(
+        "SELECT name, description, phone, email, address FROM companies WHERE id = ? AND owner_sub = ?",
+        (company_id, owner),
+    ).fetchone()
+    if row is None:
+        return _error("Cliente não encontrado.", 404)
+    name, problem = required_text(body, "name", row["name"], "Informe o nome do cliente.")
+    if problem:
+        return _error(problem)
     conn.execute(
         "UPDATE companies SET name = ?, description = ?, phone = ?, email = ?, address = ?, "
         "updated_at = ? WHERE id = ? AND owner_sub = ?",
         (
-            name.strip(),
-            _text(body.get("description")),
-            phone,
-            email,
-            address,
+            name,
+            *(kept_text(body, key, row[key]) for key in ("description", "phone", "email", "address")),
             _now(),
             company_id,
-            user["sub"],
+            owner,
         ),
     )
     return {"ok": True}
 
 
+# Tabelas que guardam o cliente ou o fornecedor: apagar o cadastro com histórico
+# deixava fatura, orçamento e caixa apontando para ninguém.
+COMPANY_LINKS = (
+    ("quotes", "company_id = ?", "orçamentos"),
+    ("invoices", "company_id = ?", "faturas"),
+    ("recurring_invoices", "company_id = ?", "faturas recorrentes"),
+    ("print_jobs", "company_id = ?", "jobs"),
+    ("cash_movements", "party_type = 'customer' AND party_id = ?", "lançamentos de caixa"),
+    ("contacts", "company_id = ?", "contatos"),
+)
+SUPPLIER_LINKS = (
+    ("material_lots", "supplier_id = ?", "compras"),
+    ("payables", "supplier_id = ?", "contas a pagar"),
+    ("cash_movements", "party_type = 'supplier' AND party_id = ?", "lançamentos de caixa"),
+)
+
+
+def _in_use(conn: sqlite3.Connection, owner: str, links: tuple, record_id: str) -> str:
+    """Onde o cadastro é usado, em texto ("2 faturas, 1 jobs"); vazio = livre."""
+    found = []
+    for table, condition, label in links:
+        total = conn.execute(
+            f"SELECT COUNT(*) FROM {table} WHERE owner_sub = ? AND {condition}", (owner, record_id)
+        ).fetchone()[0]
+        if total:
+            found.append(f"{label} ({total})")
+    return ", ".join(found)
+
+
 @router.delete("/api/companies/{company_id}")
 def delete_company(
     company_id: str,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
-    conn.execute("DELETE FROM companies WHERE id = ? AND owner_sub = ?", (company_id, user["sub"]))
+    used = _in_use(conn, user["sub"], COMPANY_LINKS, company_id)
+    if used:
+        return _error(f"Este cliente não pode ser excluído porque está em: {used}.", 409)
+    removed = conn.execute(
+        "DELETE FROM companies WHERE id = ? AND owner_sub = ?", (company_id, user["sub"])
+    ).rowcount
+    if not removed:
+        return _error("Cliente não encontrado.", 404)
     return {"ok": True}
 
 
@@ -184,7 +225,7 @@ def delete_company(
 
 
 @router.get("/api/suppliers")
-def list_suppliers(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)):
+def list_suppliers(conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)):
     rows = conn.execute(
         "SELECT id, name, contact_person, email, phone, address, payment_terms, "
         "created_at, updated_at FROM suppliers WHERE owner_sub = ? "
@@ -197,7 +238,7 @@ def list_suppliers(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depe
 @router.post("/api/suppliers")
 async def create_supplier(
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
@@ -252,26 +293,28 @@ async def create_supplier(
 async def update_supplier(
     supplier_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
     if not isinstance(body, dict):
-        return _error("Invalid data.")
+        return _error("Dados inválidos.")
+    owner = user["sub"]
+    row = conn.execute(
+        "SELECT name, contact_person, email, phone, address, payment_terms FROM suppliers "
+        "WHERE id = ? AND owner_sub = ?",
+        (supplier_id, owner),
+    ).fetchone()
+    if row is None:
+        return _error("Fornecedor não encontrado.", 404)
+    name, problem = required_text(body, "name", row["name"], "Informe o nome do fornecedor.")
+    if problem:
+        return _error(problem)
+    optional = ("contact_person", "email", "phone", "address", "payment_terms")
     conn.execute(
         "UPDATE suppliers SET name = ?, contact_person = ?, email = ?, phone = ?, address = ?, "
         "payment_terms = ?, updated_at = ? WHERE id = ? AND owner_sub = ?",
-        (
-            body.get("name"),
-            _text(body.get("contact_person")),
-            _text(body.get("email")),
-            _text(body.get("phone")),
-            _text(body.get("address")),
-            _text(body.get("payment_terms")),
-            _now(),
-            supplier_id,
-            user["sub"],
-        ),
+        (name, *(kept_text(body, key, row[key]) for key in optional), _now(), supplier_id, owner),
     )
     return {"ok": True}
 
@@ -279,10 +322,17 @@ async def update_supplier(
 @router.delete("/api/suppliers/{supplier_id}")
 def delete_supplier(
     supplier_id: str,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
-    conn.execute("DELETE FROM suppliers WHERE id = ? AND owner_sub = ?", (supplier_id, user["sub"]))
+    used = _in_use(conn, user["sub"], SUPPLIER_LINKS, supplier_id)
+    if used:
+        return _error(f"Este fornecedor não pode ser excluído porque está em: {used}.", 409)
+    removed = conn.execute(
+        "DELETE FROM suppliers WHERE id = ? AND owner_sub = ?", (supplier_id, user["sub"])
+    ).rowcount
+    if not removed:
+        return _error("Fornecedor não encontrado.", 404)
     return {"ok": True}
 
 
@@ -290,7 +340,7 @@ def delete_supplier(
 
 
 @router.get("/api/contacts")
-def list_contacts(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)):
+def list_contacts(conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)):
     rows = conn.execute(
         "SELECT id, company_id, first_name, last_name, email, phone, role, "
         "created_at, updated_at FROM contacts WHERE owner_sub = ? "
@@ -300,20 +350,33 @@ def list_contacts(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depen
     return {"contacts": [map_contact(row) for row in rows]}
 
 
+def _company_exists(conn: sqlite3.Connection, owner: str, company_id: str) -> bool:
+    return (
+        conn.execute(
+            "SELECT 1 FROM companies WHERE id = ? AND owner_sub = ?", (company_id, owner)
+        ).fetchone()
+        is not None
+    )
+
+
 @router.post("/api/contacts")
 async def create_contact(
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
     first_name = body.get("first_name") if isinstance(body, dict) else None
     if not isinstance(first_name, str) or not first_name.strip():
-        return _error("First name is required.")
+        return _error("Informe o nome do contato.")
+    # A tela manda partner_id; company_id continua aceito.
+    company_id = company_ref(body)[1]
+    if company_id and not _company_exists(conn, user["sub"], company_id):
+        return _error("Cliente não encontrado.")
     now = _now()
     contact_id = str(uuid.uuid4())
     contact = {
-        "company_id": body.get("company_id") or None,
+        "company_id": company_id,
         "first_name": first_name.strip(),
         "last_name": _text(body.get("last_name")),
         "email": _text(body.get("email")),
@@ -359,25 +422,40 @@ async def create_contact(
 async def update_contact(
     contact_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
     if not isinstance(body, dict):
-        return _error("Invalid data.")
+        return _error("Dados inválidos.")
+    owner = user["sub"]
+    row = conn.execute(
+        "SELECT company_id, first_name, last_name, email, phone, role FROM contacts "
+        "WHERE id = ? AND owner_sub = ?",
+        (contact_id, owner),
+    ).fetchone()
+    if row is None:
+        return _error("Contato não encontrado.", 404)
+    first_name, problem = required_text(
+        body, "first_name", row["first_name"], "Informe o nome do contato."
+    )
+    if problem:
+        return _error(problem)
+    has_company, company_id = company_ref(body)
+    if not has_company:
+        company_id = row["company_id"]
+    elif company_id and not _company_exists(conn, owner, company_id):
+        return _error("Cliente não encontrado.")
     conn.execute(
         "UPDATE contacts SET first_name = ?, last_name = ?, email = ?, phone = ?, role = ?, "
         "company_id = ?, updated_at = ? WHERE id = ? AND owner_sub = ?",
         (
-            body.get("first_name"),
-            _text(body.get("last_name")),
-            _text(body.get("email")),
-            _text(body.get("phone")),
-            _text(body.get("role")),
-            body.get("company_id") or None,
+            first_name,
+            *(kept_text(body, key, row[key]) for key in ("last_name", "email", "phone", "role")),
+            company_id,
             _now(),
             contact_id,
-            user["sub"],
+            owner,
         ),
     )
     return {"ok": True}
@@ -386,10 +464,19 @@ async def update_contact(
 @router.delete("/api/contacts/{contact_id}")
 def delete_contact(
     contact_id: str,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
-    conn.execute("DELETE FROM contacts WHERE id = ? AND owner_sub = ?", (contact_id, user["sub"]))
+    removed = conn.execute(
+        "DELETE FROM contacts WHERE id = ? AND owner_sub = ?", (contact_id, user["sub"])
+    ).rowcount
+    if not removed:
+        return _error("Contato não encontrado.", 404)
+    # O orçamento continua; só perde a pessoa de contato.
+    conn.execute(
+        "UPDATE quotes SET contact_id = NULL WHERE contact_id = ? AND owner_sub = ?",
+        (contact_id, user["sub"]),
+    )
     return {"ok": True}
 
 
@@ -397,7 +484,7 @@ def delete_contact(
 
 
 @router.get("/api/deals")
-def list_deals(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(current_user)):
+def list_deals(conn: sqlite3.Connection = Depends(db_dep, scope="function"), user: dict = Depends(current_user)):
     rows = conn.execute(
         "SELECT id, title, value, stage, probability, closing_date, created_at, updated_at "
         "FROM deals WHERE owner_sub = ? ORDER BY created_at DESC, id DESC",
@@ -406,15 +493,41 @@ def list_deals(conn: sqlite3.Connection = Depends(db_dep), user: dict = Depends(
     return {"deals": [map_deal(row) for row in rows]}
 
 
+def _deal_fields(body: dict, row: sqlite3.Row | None) -> tuple[dict, str | None]:
+    """Campos do negócio validados; no PATCH, o que não veio mantém o valor de `row`."""
+    current = dict(row) if row is not None else {}
+    title, problem = required_text(body, "title", current.get("title"), "Informe o título do negócio.")
+    if problem:
+        return {}, problem
+    stage, problem = required_text(body, "stage", current.get("stage"), "Informe a fase do negócio.")
+    if problem:
+        return {}, problem
+    value = num(body.get("value", current.get("value")))
+    if value is None or value < 0:
+        return {}, "Informe um valor válido para o negócio."
+    probability = num(body.get("probability", current.get("probability") or 0), 0.0) or 0.0
+    closing = num(body.get("closing_date", current.get("closing_date")))
+    return {
+        "title": title,
+        "value": value,
+        "stage": stage,
+        "probability": int(min(max(probability, 0.0), 100.0)),
+        "closing_date": int(closing) if closing is not None else None,
+    }, None
+
+
 @router.post("/api/deals")
 async def create_deal(
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
-    if not isinstance(body, dict) or "title" not in body or "value" not in body or "stage" not in body:
-        return _error("Title, value and stage are required.")
+    if not isinstance(body, dict):
+        return _error("Dados inválidos.")
+    deal, problem = _deal_fields(body, None)
+    if problem:
+        return _error(problem)
     now = _now()
     deal_id = str(uuid.uuid4())
     conn.execute(
@@ -423,11 +536,11 @@ async def create_deal(
         (
             deal_id,
             user["sub"],
-            body.get("title"),
-            body.get("value"),
-            body.get("stage"),
-            body.get("probability", 0),
-            body.get("closing_date"),
+            deal["title"],
+            deal["value"],
+            deal["stage"],
+            deal["probability"],
+            deal["closing_date"],
             now,
             now,
         ),
@@ -436,11 +549,11 @@ async def create_deal(
         {
             "deal": {
                 "id": deal_id,
-                "title": body.get("title"),
-                "value": body.get("value"),
-                "stage": body.get("stage"),
-                "probability": body.get("probability", 0),
-                "closingDate": body.get("closing_date"),
+                "title": deal["title"],
+                "value": deal["value"],
+                "stage": deal["stage"],
+                "probability": deal["probability"],
+                "closingDate": deal["closing_date"],
                 "createdAt": now,
                 "updatedAt": now,
             }
@@ -453,21 +566,31 @@ async def create_deal(
 async def update_deal(
     deal_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
     if not isinstance(body, dict):
-        return _error("Invalid data.")
+        return _error("Dados inválidos.")
+    row = conn.execute(
+        "SELECT title, value, stage, probability, closing_date FROM deals "
+        "WHERE id = ? AND owner_sub = ?",
+        (deal_id, user["sub"]),
+    ).fetchone()
+    if row is None:
+        return _error("Negócio não encontrado.", 404)
+    deal, problem = _deal_fields(body, row)
+    if problem:
+        return _error(problem)
     conn.execute(
         "UPDATE deals SET title = ?, value = ?, stage = ?, probability = ?, closing_date = ?, "
         "updated_at = ? WHERE id = ? AND owner_sub = ?",
         (
-            body.get("title"),
-            body.get("value"),
-            body.get("stage"),
-            body.get("probability", 0),
-            body.get("closing_date"),
+            deal["title"],
+            deal["value"],
+            deal["stage"],
+            deal["probability"],
+            deal["closing_date"],
             _now(),
             deal_id,
             user["sub"],
@@ -479,7 +602,7 @@ async def update_deal(
 @router.delete("/api/deals/{deal_id}")
 def delete_deal(
     deal_id: str,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     conn.execute("DELETE FROM deals WHERE id = ? AND owner_sub = ?", (deal_id, user["sub"]))

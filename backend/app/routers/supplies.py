@@ -17,7 +17,7 @@ from fastapi.responses import JSONResponse
 
 from ..auth import current_user
 from ..db import db_dep
-from ._common import confirmed, error, json_body, new_id, now_ms, num, text
+from ._common import confirmed, error, json_body, new_id, now_ms, num, return_to_lot, text
 
 router = APIRouter()
 
@@ -54,7 +54,7 @@ def _usage(conn: sqlite3.Connection, owner: str, group: str) -> sqlite3.Row | No
 @router.get("/api/material-usages")
 def list_material_usages(
     material_id: str | None = None,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     query = USAGE_SUMMARY
@@ -73,7 +73,7 @@ def list_material_usages(
 async def create_material_usage(
     material_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     body: Any = await json_body(request)
@@ -153,7 +153,7 @@ async def create_material_usage(
 async def delete_material_usage(
     usage_id: str,
     request: Request,
-    conn: sqlite3.Connection = Depends(db_dep),
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
     user: dict = Depends(current_user),
 ):
     """Desfaz um uso: devolve a quantidade aos mesmos lotes e ao estoque."""
@@ -172,13 +172,9 @@ async def delete_material_usage(
     total = 0.0
     for row in rows:
         quantity = float(row["quantity"] or 0)
-        total += quantity
         if row["material_lot_id"]:
-            conn.execute(
-                "UPDATE material_lots SET remaining_quantity = remaining_quantity + ?, "
-                "updated_at = ? WHERE id = ? AND owner_sub = ?",
-                (quantity, now, row["material_lot_id"], owner),
-            )
+            quantity = return_to_lot(conn, owner, row["material_lot_id"], quantity, now)
+        total += quantity
     conn.execute(
         "UPDATE materials SET current_stock = current_stock + ?, updated_at = ? "
         "WHERE id = ? AND owner_sub = ?",
