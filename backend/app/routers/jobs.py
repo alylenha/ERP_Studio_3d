@@ -16,6 +16,7 @@ from ..component_usage import (
     sync_job_component_usage,
 )
 from ..db import db_dep
+from ..kits import JOB_MESSAGE, is_kit
 from ..filament_usage import material_label, release_job_usage, sync_job_usage
 from ..job_changes import actor_name, diff_job, is_cancelled, record_change
 from ..stages import (
@@ -216,6 +217,8 @@ async def create_job(
     quantity = quantity if quantity > 0 else 1.0
     if any((num(body.get(key), 0.0) or 0.0) < 0 for key in NON_NEGATIVE):
         return error(NEGATIVE_MESSAGE)
+    if is_kit(conn, owner, product_id):
+        return error(JOB_MESSAGE)
     # O produto já traz o filamento e o peso da peça; o job guarda a foto de ambos.
     if product_id:
         product = conn.execute(
@@ -361,6 +364,8 @@ async def update_job(
     new_product_id = (
         text(body.get("product_id")) if "product_id" in body else current_product_id
     )
+    if new_product_id != current_product_id and is_kit(conn, owner, new_product_id):
+        return error(JOB_MESSAGE)
     # Campo ausente mantém o que já estava: um PATCH parcial não apaga o resto.
     name, problem = required_text(body, "name", current["name"], "Informe o nome do job.")
     if problem:

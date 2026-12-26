@@ -25,6 +25,7 @@ from ..component_usage import (
     sync_job_component_usage,
 )
 from ..db import db_dep
+from ..kits import JOB_MESSAGE, is_kit
 from ..filament_usage import material_label, sync_job_usage
 from ..job_changes import (
     CANCEL_CONFIRMATION,
@@ -142,6 +143,8 @@ async def revise_job(
             ).fetchone()
             if found is None:
                 return error("Produto não encontrado.", 404)
+            if is_kit(conn, owner, product_id):
+                return error(JOB_MESSAGE)
         after["product_id"] = product_id
     if "quantity" in body:
         quantity = num(body.get("quantity"))

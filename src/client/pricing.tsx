@@ -747,6 +747,8 @@ export function PricingCalculator({
   defaults,
   onEditDefaults,
   onSave,
+  onCancelEdit,
+  onNewCalculation,
 }: {
   materials: Material[]
   productionLots: ProductionLot[]
@@ -757,6 +759,10 @@ export function PricingCalculator({
   defaults?: PricingDefaults | null
   onEditDefaults?: () => void
   onSave: (payload: SaveProductPayload) => Promise<void>
+  /** Sai da edição de um produto sem salvar. */
+  onCancelEdit?: () => void
+  /** Larga o produto em edição e abre a calculadora com os campos padrão. */
+  onNewCalculation?: () => void
 }) {
   // Nova precificação começa pelos padrões salvos. Uma versão já salva de um
   // produto abre exatamente como foi gravada, para reproduzir o mesmo preço.
@@ -767,6 +773,8 @@ export function PricingCalculator({
   const [name, setName] = useState(product?.name ?? '')
   const [sku, setSku] = useState(product?.sku ?? '')
   const [description, setDescription] = useState(product?.description ?? '')
+  // Como a tela abriu (ou foi salva por último), para avisar antes de descartar.
+  const [savedForm, setSavedForm] = useState(() => JSON.stringify([inputs, name, sku, description]))
   const [versionLabel, setVersionLabel] = useState('')
   const [versionNotes, setVersionNotes] = useState('')
   const [saving, setSaving] = useState(false)
@@ -774,6 +782,13 @@ export function PricingCalculator({
   const [error, setError] = useState('')
   // Clicking a color in the composition bar highlights its breakdown row.
   const [focusedSegment, setFocusedSegment] = useState<string | null>(null)
+
+  function leaveEdit(leave: () => void) {
+    const changed =
+      JSON.stringify([inputs, name, sku, description]) !== savedForm || versionLabel || versionNotes
+    if (changed && !window.confirm('Descartar as alterações que ainda não foram salvas?')) return
+    leave()
+  }
 
   const result = useMemo(() => computePricing(inputs), [inputs])
   // Com preço manual, o slider mostra a margem que esse preço entrega.
@@ -865,7 +880,7 @@ export function PricingCalculator({
   async function save(event: FormEvent) {
     event.preventDefault()
     if (saving) return
-    if (!product && !name.trim()) {
+    if (!name.trim()) {
       setError('Informe o nome do produto.')
       return
     }
@@ -887,6 +902,7 @@ export function PricingCalculator({
         inputs,
         result,
       })
+      setSavedForm(JSON.stringify([inputs, name, sku, description]))
       setMessage(product ? 'Nova versão salva.' : 'Produto criado com a primeira versão.')
       setVersionLabel('')
       setVersionNotes('')
@@ -899,6 +915,43 @@ export function PricingCalculator({
 
   return (
     <div className="calc">
+      <div className={`calc-mode ${product ? 'editing' : ''}`} role="status">
+        <span className="calc-mode-tag">{product ? 'Editando produto' : 'Novo cálculo'}</span>
+        <p>
+          {product ? (
+            <>
+              <strong>{product.name}</strong> · v{product.currentVersion} vigente. Salvar cria uma nova
+              versão deste produto.
+            </>
+          ) : (
+            'Não está ligado a nenhum produto cadastrado. Salvar cria um produto novo.'
+          )}
+        </p>
+        {product && (
+          <div className="calc-mode-actions">
+            {onCancelEdit && (
+              <button
+                type="button"
+                className="tiny-btn"
+                disabled={saving}
+                onClick={() => leaveEdit(onCancelEdit)}
+              >
+                Voltar ao produto
+              </button>
+            )}
+            {onNewCalculation && (
+              <button
+                type="button"
+                className="tiny-btn"
+                disabled={saving}
+                onClick={() => leaveEdit(onNewCalculation)}
+              >
+                Cancelar edição e fazer novo cálculo
+              </button>
+            )}
+          </div>
+        )}
+      </div>
       <div className="calc-inputs">
         {onEditDefaults && (
           <div className="calc-defaults-bar">
@@ -1330,28 +1383,26 @@ export function PricingCalculator({
         </div>
 
         <form className="calc-save" onSubmit={save}>
-          {product ? (
+          {product && (
             <p className="calc-chip">
-              Nova versão de <strong>{product.name}</strong> (v{product.currentVersion} vigente)
+              Editando <strong>{product.name}</strong> (v{product.currentVersion} vigente). Salvar cria
+              uma nova versão e mantém as anteriores.
             </p>
-          ) : (
-            <>
-              <label className="calc-field">
-                <span>Nome do produto</span>
-                <input value={name} onChange={(event) => setName(event.target.value)} placeholder="Chaveiro personalizado" />
-              </label>
-              <div className="calc-grid-2">
-                <label className="calc-field">
-                  <span>SKU</span>
-                  <input value={sku} onChange={(event) => setSku(event.target.value)} placeholder="CHV-001" />
-                </label>
-                <label className="calc-field">
-                  <span>Descrição</span>
-                  <input value={description} onChange={(event) => setDescription(event.target.value)} />
-                </label>
-              </div>
-            </>
           )}
+          <label className="calc-field">
+            <span>Nome do produto</span>
+            <input value={name} onChange={(event) => setName(event.target.value)} placeholder="Chaveiro personalizado" />
+          </label>
+          <div className="calc-grid-2">
+            <label className="calc-field">
+              <span>SKU</span>
+              <input value={sku} onChange={(event) => setSku(event.target.value)} placeholder="CHV-001" />
+            </label>
+            <label className="calc-field">
+              <span>Descrição</span>
+              <input value={description} onChange={(event) => setDescription(event.target.value)} />
+            </label>
+          </div>
           <div className="calc-grid-2">
             <label className="calc-field">
               <span>Rótulo da versão</span>
@@ -1397,6 +1448,11 @@ export function PricingCalculator({
                   ? 'Salvar nova versão'
                   : 'Salvar como produto'}
           </button>
+          {product && onCancelEdit && (
+            <button type="button" className="tiny-btn" disabled={saving} onClick={() => leaveEdit(onCancelEdit)}>
+              Cancelar edição
+            </button>
+          )}
         </form>
       </aside>
     </div>

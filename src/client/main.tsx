@@ -44,6 +44,7 @@ import type {
   JobStageEvent,
   ProductChecklistItem,
   ProductComponent,
+  KitItem,
   JobComponent,
   JobComponentConsumption,
   FinishedStockItem,
@@ -76,6 +77,16 @@ import { QuoteDocument, compositionFor } from './quote-document'
 import { FilamentChart } from './filament-chart'
 import { QualityPanel, QuickFailureModal, canQuickReportFailure } from './quality'
 import { ProductAvatar, ProductPhotos } from './product-photos'
+import { ProductFiles, ProductSheet, SheetContent } from './product-sheet'
+import {
+  KitComposition,
+  KitEditorModal,
+  KitImpactModal,
+  refreshedTotals,
+  type KitChoice,
+  type KitImpact,
+  type KitPayload,
+} from './kits'
 import { ThemeToggle } from './theme'
 import { SettingsView } from './settings'
 import { BankImportView } from './bank-import'
@@ -2095,12 +2106,16 @@ function ProductPanel({
   productionLotName,
   onActivate,
   onLoad,
+  onEdit,
+  onSheetSaved,
   onDeleteVersion,
   onDeleteProduct,
   onToggleActive,
   onAddChecklist,
   onUpdateChecklist,
   onDeleteChecklist,
+  onRefreshKit,
+  onOpenProduct,
 }: {
   product: Product
   versions: ProductVersion[]
@@ -2109,6 +2124,8 @@ function ProductPanel({
   productionLotName: string
   onActivate: (product: Product, version: ProductVersion) => Promise<void>
   onLoad: (product: Product, version: ProductVersion) => void
+  onEdit: (product: Product) => void
+  onSheetSaved: () => Promise<void>
   onDeleteVersion: (version: ProductVersion) => Promise<void>
   onDeleteProduct: (product: Product) => void
   onToggleActive: (product: Product) => Promise<void>
@@ -2118,9 +2135,12 @@ function ProductPanel({
     patch: { stage?: string; label?: string },
   ) => Promise<void>
   onDeleteChecklist: (item: ProductChecklistItem) => Promise<void>
+  onRefreshKit: (product: Product, items: KitItem[]) => void
+  onOpenProduct: (productId: string) => void
 }) {
   const [taskLabel, setTaskLabel] = useState('')
   const [taskStage, setTaskStage] = useState('prep')
+  const [detailsId, setDetailsId] = useState('')
   const tasks = checklist.filter((item) => item.productId === product.id)
 
   async function submitTask() {
@@ -2132,6 +2152,7 @@ function ProductPanel({
   const ordered = versions
     .filter((version) => version.productId === product.id)
     .sort((a, b) => b.version - a.version)
+  const current = ordered.find((version) => version.version === product.currentVersion) ?? null
   const [aId, setAId] = useState('')
   const [bId, setBId] = useState('')
   const versionA = ordered.find((version) => version.id === aId) ?? ordered[1] ?? ordered[0] ?? null
@@ -2162,11 +2183,26 @@ function ProductPanel({
     <>
       <div className="detail-head">
         <div>
-          <small className="kicker">Produto</small>
+          <small className="kicker">{product.isKit ? 'Kit' : 'Produto'}</small>
           <h3>{product.name}</h3>
-          <span className="chip-light">
-            v{product.currentVersion} vigente{product.active ? '' : ' · inativo'}
-          </span>
+          <div className="product-head-actions">
+            <span className="chip-light">
+              v{product.currentVersion} vigente{product.active ? '' : ' · inativo'}
+            </span>
+            <button
+              className="pay-btn"
+              disabled={!current}
+              title={
+                product.isKit
+                  ? 'Abre os produtos e o preço do kit; salvar cria uma nova versão'
+                  : 'Abre os dados e custos da versão vigente; salvar cria uma nova versão'
+              }
+              onClick={() => onEdit(product)}
+            >
+              {product.isKit ? 'Editar kit' : 'Editar produto'}
+            </button>
+          </div>
+          {product.description && <p className="product-description">{product.description}</p>}
         </div>
         <div className="parties">
           <div className="party">
@@ -2176,13 +2212,15 @@ function ProductPanel({
               <strong>{product.sku || '—'}</strong>
             </div>
           </div>
-          <div className="party">
-            <small>Lote de origem</small>
-            <div className="party-row">
-              <span className="party-avatar">{initials(productionLotName)}</span>
-              <strong>{productionLotName}</strong>
+          {!product.isKit && (
+            <div className="party">
+              <small>Lote de origem</small>
+              <div className="party-row">
+                <span className="party-avatar">{initials(productionLotName)}</span>
+                <strong>{productionLotName}</strong>
+              </div>
             </div>
-          </div>
+          )}
         </div>
       </div>
 
@@ -2213,6 +2251,8 @@ function ProductPanel({
         </div>
       </div>
 
+      <KitComposition product={product} onRefresh={onRefreshKit} onOpen={onOpenProduct} />
+
       <div className="version-block">
         <div className="calc-lines-head">
           <span>Histórico de versões</span>
@@ -2220,7 +2260,12 @@ function ProductPanel({
         </div>
         <ul className="version-list">
           {ordered.map((version) => (
-            <li key={version.id} className={version.version === product.currentVersion ? 'current' : ''}>
+            <li
+              key={version.id}
+              className={`${version.version === product.currentVersion ? 'current' : ''} ${
+                detailsId === version.id ? 'has-details' : ''
+              }`}
+            >
               <span className="version-tag">v{version.version}</span>
               <span className="version-main">
                 <strong>{version.label || `Versão ${version.version}`}</strong>
@@ -2237,15 +2282,43 @@ function ProductPanel({
                     Tornar vigente
                   </button>
                 )}
-                <button className="tiny-btn" onClick={() => onLoad(product, version)}>
-                  Carregar
+                <button
+                  className="tiny-btn"
+                  aria-expanded={detailsId === version.id}
+                  onClick={() => setDetailsId(detailsId === version.id ? '' : version.id)}
+                >
+                  {detailsId === version.id ? 'Fechar' : 'Ver'}
                 </button>
+                {!product.isKit && (
+                  <button
+                    className="tiny-btn"
+                    title="Abre esta versão na calculadora para criar uma nova a partir dela"
+                    onClick={() => onLoad(product, version)}
+                  >
+                    Carregar
+                  </button>
+                )}
                 {version.version !== product.currentVersion && ordered.length > 1 && (
                   <button className="tiny-btn" onClick={() => void onDeleteVersion(version)}>
                     Excluir
                   </button>
                 )}
               </span>
+              {detailsId === version.id && (
+                <div className="version-details">
+                  <dl>
+                    <dt>Nome</dt>
+                    <dd>{version.name || product.name}</dd>
+                    <dt>SKU</dt>
+                    <dd>{version.sku || '—'}</dd>
+                    <dt>Descrição</dt>
+                    <dd>{version.description || '—'}</dd>
+                    <dt>Observação</dt>
+                    <dd>{version.notes || '—'}</dd>
+                  </dl>
+                  <SheetContent links={version.techLinks ?? []} notes={version.techNotes ?? null} />
+                </div>
+              )}
             </li>
           ))}
         </ul>
@@ -2361,8 +2434,27 @@ function ProductPanel({
         </div>
       )}
 
+      <ProductSheet
+        key={`sheet-${current?.id ?? product.id}`}
+        productId={product.id}
+        version={current}
+        onSaved={onSheetSaved}
+      />
+      <ProductFiles
+        key={`files-${product.id}`}
+        productId={product.id}
+        enabled={Array.isArray(current?.techLinks)}
+      />
+
       <ProductPhotos productId={product.id} productName={product.name} />
 
+      {product.isKit ? (
+        <p className="calc-hint">
+          Filamento, insumos e checklist são de cada produto. No orçamento, o kit abre um job por
+          produto.
+        </p>
+      ) : (
+        <>
       <div className="version-block">
         <div className="calc-lines-head">
           <span>Ficha técnica · itens agregados</span>
@@ -2470,6 +2562,8 @@ function ProductPanel({
           </button>
         </div>
       </div>
+        </>
+      )}
 
       <div className="detail-foot">
         <div className="foot-values">
@@ -2680,6 +2774,13 @@ function App() {
   const [jobLogVersion, setJobLogVersion] = useState(0)
   const [showCancelledJobs, setShowCancelledJobs] = useState(false)
   const [selectedProductId, setSelectedProductId] = useState<string | null>(null)
+  // Kit em montagem (product null = novo), atualização de filhos e aviso de impacto.
+  const [kitEditor, setKitEditor] = useState<{ product: Product | null } | null>(null)
+  const [kitRefresh, setKitRefresh] = useState<{ product: Product; items: KitItem[] } | null>(null)
+  const [kitQuestion, setKitQuestion] = useState<{
+    kits: KitImpact[]
+    resolve: (choice: KitChoice) => void
+  } | null>(null)
   const [selectedQuoteId, setSelectedQuoteId] = useState<string | null>(null)
   const [selectedLotId, setSelectedLotId] = useState<string | null>(null)
   const [selectedProductionLotId, setSelectedProductionLotId] = useState<string | null>(null)
@@ -3607,8 +3708,76 @@ function App() {
     setModule(id as Module)
   }
 
+  // Ajuste em produto que está em kits: o servidor responde 409 com o resumo, a
+  // tela pergunta e repete com a escolha. Retorna null se o usuário cancelar.
+  async function postAskingKits<T>(url: string, body: Record<string, unknown>): Promise<T | null> {
+    const send = (extra: Record<string, unknown>) =>
+      request<T>(url, { method: 'POST', body: JSON.stringify({ ...body, ...extra }) })
+    try {
+      return await send({})
+    } catch (reason) {
+      if (!(reason instanceof RequestError) || reason.data.code !== 'kit_impact') throw reason
+      const kits = reason.data.kits as KitImpact[]
+      const choice = await new Promise<KitChoice>((resolve) => setKitQuestion({ kits, resolve }))
+      setKitQuestion(null)
+      return choice ? await send({ kit_action: choice }) : null
+    }
+  }
+
+  function openKitEditor(product: Product | null) {
+    if (products.some((item) => item.isKit === undefined)) {
+      setError('Feche e abra o ERP para liberar os kits: o servidor ainda está na versão anterior.')
+      return
+    }
+    setKitEditor({ product })
+  }
+
+  async function saveKit(product: Product | null, payload: KitPayload) {
+    const saved = await request<{ product: { id: string } }>(
+      product ? `/api/kits/${product.id}` : '/api/kits',
+      { method: product ? 'PUT' : 'POST', body: JSON.stringify(payload) },
+    )
+    await loadAll()
+    setSelectedProductId(saved.product.id)
+    setNotice(product ? `Nova versão de ${payload.name} salva.` : `${payload.name} criado.`)
+  }
+
+  async function confirmKitRefresh(target: { product: Product; items: KitItem[] }, confirmation: string) {
+    await request(`/api/kits/${target.product.id}/refresh`, {
+      method: 'POST',
+      body: JSON.stringify({ confirmation, product_ids: target.items.map((item) => item.productId) }),
+    })
+    await loadAll()
+    setNotice(`${target.product.name} atualizado.`)
+  }
+
+  function kitRefreshSummary({ product, items }: { product: Product; items: KitItem[] }) {
+    const next = refreshedTotals(product, items)
+    const change = (from: number, to: number) =>
+      Math.round(from * 100) === Math.round(to * 100) ? `${brl(to)} (não muda)` : `${brl(from)} → ${brl(to)}`
+    return [
+      ...items.map((item) => ({
+        label: `${item.quantity}× ${item.name}`,
+        value:
+          `custo ${change(item.costPrice * item.quantity, item.currentCostPrice * item.quantity)} · ` +
+          `preço ${change(item.sellPrice * item.quantity, item.currentSellPrice * item.quantity)}`,
+      })),
+      { label: 'Custo do kit', value: change(product.costPrice, next.cost) },
+      { label: 'Preço do kit', value: change(product.sellPrice, next.sell) },
+    ]
+  }
+
   async function saveCalculatorProduct(payload: SaveProductPayload) {
     const target = products.find((product) => product.id === calculatorSeed?.productId) ?? null
+    // Interface nova com servidor ainda não reiniciado: ele ignoraria o nome novo.
+    if (
+      target &&
+      !productVersions.some((version) => Array.isArray(version.techLinks)) &&
+      (payload.name !== target.name ||
+        payload.sku !== (target.sku ?? '') ||
+        payload.description !== (target.description ?? ''))
+    )
+      throw new Error('Feche e abra o ERP antes de mudar nome, SKU ou descrição do produto.')
     const body = {
       name: payload.name || target?.name || 'Produto',
       sku: payload.sku,
@@ -3627,11 +3796,8 @@ function App() {
       version_notes: payload.versionNotes,
     }
     const endpoint = target ? `/api/products/${target.id}/versions` : '/api/products'
-    const saved = await request<{ product: Product }>(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    })
+    const saved = await postAskingKits<{ product: Product }>(endpoint, body)
+    if (!saved) throw new Error('Ajuste cancelado: nada foi salvo.')
     if (!target)
       setCalculatorSeed((previous) => ({
         token: previous?.token ?? 0,
@@ -3639,16 +3805,21 @@ function App() {
         productId: saved.product.id,
       }))
     await loadAll()
+    if (target) {
+      // Volta ao detalhe do produto, já com a versão nova vigente.
+      setSelectedProductId(target.id)
+      setCalculatorSeed(null)
+      setProductionView('products')
+      setNotice(`Nova versão de ${payload.name} salva.`)
+    }
   }
 
   async function activateProductVersion(product: Product, version: ProductVersion) {
     if (busy) return
     setBusy(true)
     try {
-      await request(`/api/products/${product.id}/versions/${version.id}/activate`, {
-        method: 'POST',
-      })
-      await loadAll()
+      const done = await postAskingKits(`/api/products/${product.id}/versions/${version.id}/activate`, {})
+      if (done) await loadAll()
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Não foi possível ativar a versão.')
     } finally {
@@ -3689,6 +3860,29 @@ function App() {
     } finally {
       setBusy(false)
     }
+  }
+
+  function editProduct(product: Product) {
+    if (product.isKit) {
+      openKitEditor(product)
+      return
+    }
+    const current = productVersions.find(
+      (version) => version.productId === product.id && version.version === product.currentVersion,
+    )
+    if (current) loadVersionIntoCalculator(product, current)
+  }
+
+  // Token novo sempre: é ele que recria a calculadora com os campos zerados.
+  function startNewCalculation() {
+    setCalculatorSeed({ token: Date.now(), inputs: DEFAULT_PRICING_INPUTS, productId: null })
+    setProductionView('calculator')
+  }
+
+  function cancelProductEdit() {
+    if (calculatorSeed?.productId) setSelectedProductId(calculatorSeed.productId)
+    setCalculatorSeed(null)
+    setProductionView('products')
   }
 
   function loadVersionIntoCalculator(product: Product, version: ProductVersion) {
@@ -6776,6 +6970,13 @@ function App() {
                 onClick={() => setProductionView('calculator')}
               >
                 Calculadora de custos
+                {calculatorProduct ? (
+                  <em className="calc-tab-edit" title={`Editando ${calculatorProduct.name}`}>
+                    editando
+                  </em>
+                ) : (
+                  productionView === 'calculator' && <em>novo</em>
+                )}
               </button>
               <button
                 role="tab"
@@ -7311,6 +7512,8 @@ function App() {
                 product={calculatorProduct}
                 initialInputs={calculatorSeed?.inputs}
                 onSave={saveCalculatorProduct}
+                onCancelEdit={cancelProductEdit}
+                onNewCalculation={startNewCalculation}
               />
             )}
 
@@ -7328,7 +7531,18 @@ function App() {
                 <section className="list-panel" aria-label="Lista de produtos">
                   <div className="list-head">
                     <h3>Produtos</h3>
-                    <span>{products.length}</span>
+                    <div className="kit-head-actions">
+                      {products.length > 0 && (
+                        <button
+                          className="ghost-light kit-new"
+                          title="Agrupa produtos do catálogo em um produto novo"
+                          onClick={() => openKitEditor(null)}
+                        >
+                          Criar kit
+                        </button>
+                      )}
+                      <span>{products.length}</span>
+                    </div>
                   </div>
                   {products.length ? (
                     <ul className="rows">
@@ -7345,10 +7559,16 @@ function App() {
                             <span className="row-main">
                               <strong>{product.name}</strong>
                               <small>
-                                v{product.currentVersion} · {product.sku || 'sem SKU'}
+                                {product.isKit ? `Kit de ${product.kit?.items.length ?? 0} · ` : ''}v
+                                {product.currentVersion} · {product.sku || 'sem SKU'}
                                 {product.active ? '' : ' · inativo'}
                               </small>
                             </span>
+                            {product.kit?.stale && (
+                              <span className="pill kit-stale" title="Há produto com preço desatualizado neste kit">
+                                ⚠
+                              </span>
+                            )}
                             <span className="pill paid">{brl(product.sellPrice)}</span>
                           </button>
                         </li>
@@ -7382,12 +7602,16 @@ function App() {
                       }
                       onActivate={activateProductVersion}
                       onLoad={loadVersionIntoCalculator}
+                      onEdit={editProduct}
+                      onSheetSaved={loadAll}
                       onDeleteVersion={deleteProductVersion}
                       onDeleteProduct={(product) => setPendingDelete({ kind: 'product', product })}
                       onToggleActive={toggleProductActive}
                       onAddChecklist={addProductChecklist}
                       onUpdateChecklist={updateProductChecklist}
                       onDeleteChecklist={deleteProductChecklist}
+                      onRefreshKit={(product, items) => setKitRefresh({ product, items })}
+                      onOpenProduct={setSelectedProductId}
                     />
                   ) : (
                     <div className="empty-detail">
@@ -8799,6 +9023,35 @@ function App() {
         )}
       </main>
 
+      {kitEditor && (
+        <KitEditorModal
+          product={kitEditor.product}
+          products={products}
+          onClose={() => setKitEditor(null)}
+          onSave={(payload) => saveKit(kitEditor.product, payload)}
+        />
+      )}
+
+      {kitQuestion && <KitImpactModal kits={kitQuestion.kits} onChoose={kitQuestion.resolve} />}
+
+      {kitRefresh && (
+        <ConfirmDeleteModal
+          title={`Atualizar ${kitRefresh.product.name}`}
+          confirmLabel="Atualizar kit"
+          busyLabel="Atualizando…"
+          word="atualizar"
+          tone="primary"
+          summary={kitRefreshSummary(kitRefresh)}
+          hint={
+            kitRefresh.product.kit?.manualPrice != null
+              ? 'O kit passa a usar os valores atuais dos produtos, em uma nova versão. O preço específico dele não muda.'
+              : 'O kit passa a usar os valores atuais dos produtos, em uma nova versão.'
+          }
+          onClose={() => setKitRefresh(null)}
+          onConfirm={(confirmation) => confirmKitRefresh(kitRefresh, confirmation)}
+        />
+      )}
+
       {pendingDelete && (
         <ConfirmDeleteModal
           {...deleteDescription(pendingDelete)}
@@ -8987,7 +9240,7 @@ function App() {
                   .join(' · ') || material.name,
             }))}
           productOptions={products
-            .filter((product) => product.active)
+            .filter((product) => product.active && !product.isKit)
             .map((product) => ({
               value: product.id,
               label: `${product.name} · ${brl(product.sellPrice)}`,

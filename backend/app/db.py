@@ -291,6 +291,40 @@ MIGRATIONS = [
         "ALTER TABLE ai_settings ADD COLUMN alerts_ai INTEGER NOT NULL DEFAULT 0",
         [],
     ),
+    # Cada versão guarda nome, SKU e descrição do produto na época. Até aqui eles
+    # não eram editáveis na tela, então os atuais valem para todas as versões.
+    (
+        "product_versions",
+        "name",
+        "ALTER TABLE product_versions ADD COLUMN name TEXT",
+        [
+            "UPDATE product_versions SET name = "
+            "(SELECT p.name FROM products p WHERE p.id = product_versions.product_id)"
+        ],
+    ),
+    (
+        "product_versions",
+        "sku",
+        "ALTER TABLE product_versions ADD COLUMN sku TEXT",
+        [
+            "UPDATE product_versions SET sku = "
+            "(SELECT p.sku FROM products p WHERE p.id = product_versions.product_id)"
+        ],
+    ),
+    (
+        "product_versions",
+        "description",
+        "ALTER TABLE product_versions ADD COLUMN description TEXT",
+        [
+            "UPDATE product_versions SET description = "
+            "(SELECT p.description FROM products p WHERE p.id = product_versions.product_id)"
+        ],
+    ),
+    # Kit: produto pai formado por outros produtos (product_kit_items).
+    ("products", "is_kit", "ALTER TABLE products ADD COLUMN is_kit INTEGER NOT NULL DEFAULT 0", []),
+    # Ficha técnica da versão: links (JSON [{label, url}]) e texto livre.
+    ("product_versions", "tech_links", "ALTER TABLE product_versions ADD COLUMN tech_links TEXT", []),
+    ("product_versions", "tech_notes", "ALTER TABLE product_versions ADD COLUMN tech_notes TEXT", []),
 ]
 
 

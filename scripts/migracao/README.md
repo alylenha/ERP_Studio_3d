@@ -35,7 +35,7 @@ ERP-PatoBoia-migracao-AAAAMMDD-HHMMSS/
     ├── backend/app/…, backend/requirements.txt
     ├── backend/data/app.db          (cópia consistente via API de backup do SQLite)
     ├── backend/data/secret.key
-    ├── backend/data/product-photos/ (se existir)
+    ├── backend/data/product-photos/ e product-files/ (se existirem)
     ├── dist/client/…                (interface já compilada: não precisa de Node)
     ├── src/, scripts/, tests/, package.json …
     ├── .env

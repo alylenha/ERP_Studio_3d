@@ -42,6 +42,7 @@ import httpx
 
 from .component_usage import copy_product_components
 from .filament_usage import material_label
+from .kits import production_parts
 from .secret_box import decrypt, encrypt
 from .routers._common import new_id, now_ms
 
@@ -549,39 +550,51 @@ def create_jobs_for_order(conn: sqlite3.Connection, owner: str, order: dict, ml_
         pieces = quantity * per_unit
         base = f"ML #{order_id} · {nickname}"
         name = base if len(items) == 1 else f"{base} · {title}"
-        description = f"{title} ×{pieces:g}"[:400]
-        job_id = new_id()
-        conn.execute(
-            "INSERT INTO print_jobs (id, owner_sub, name, description, status, stage, priority, "
-            "material, material_id, filament_used, print_time, volume_used, final_weight, "
-            "sell_price, cost_price, customer_name, company_id, product_id, quote_id, "
-            "started_at, completed_at, created_at, updated_at, quantity, ml_order_id, ml_item_id, "
-            "ml_variation_id) VALUES (?, ?, ?, ?, 'pending', 'pending', ?, NULL, NULL, 0, 0, 0, 0, "
-            "?, 0, ?, NULL, NULL, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?)",
-            (
-                job_id,
-                owner,
-                name[:200],
-                description,
-                "high" if urgent else "normal",
-                float(entry.get("unit_price") or 0) * quantity,
-                f"ML · {nickname}"[:120],
-                now,
-                now,
-                pieces,
-                order_id,
-                item_id or None,
-                variation_id,
-            ),
+        sell_price = float(entry.get("unit_price") or 0) * quantity
+        parts = (
+            production_parts(conn, owner, product["id"], pieces, sell_price)
+            if product is not None
+            else None
         )
-        if product is not None:
-            apply_product_to_job(conn, owner, job_id, product, pieces, now)
-        conn.execute(
-            "INSERT INTO job_stage_events (id, owner_sub, print_job_id, from_stage, to_stage, "
-            "entered_at, created_at) VALUES (?, ?, ?, NULL, 'pending', ?, ?)",
-            (new_id(), owner, job_id, now, now),
-        )
-        created += 1
+        # Kit: um job por produto filho.
+        works = [
+            (f"{name} · {part['name']}", f"{title} · {part['name']} ×{part['pieces']:g}", part["pieces"],
+             part["sell_price"], _product(conn, owner, part["product_id"]))
+            for part in parts or []
+        ] or [(name, f"{title} ×{pieces:g}", pieces, sell_price, product)]
+        for name, description, pieces, sell_price, product in works:
+            job_id = new_id()
+            conn.execute(
+                "INSERT INTO print_jobs (id, owner_sub, name, description, status, stage, priority, "
+                "material, material_id, filament_used, print_time, volume_used, final_weight, "
+                "sell_price, cost_price, customer_name, company_id, product_id, quote_id, "
+                "started_at, completed_at, created_at, updated_at, quantity, ml_order_id, ml_item_id, "
+                "ml_variation_id) VALUES (?, ?, ?, ?, 'pending', 'pending', ?, NULL, NULL, 0, 0, 0, 0, "
+                "?, 0, ?, NULL, NULL, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?)",
+                (
+                    job_id,
+                    owner,
+                    name[:200],
+                    description[:400],
+                    "high" if urgent else "normal",
+                    sell_price,
+                    f"ML · {nickname}"[:120],
+                    now,
+                    now,
+                    pieces,
+                    order_id,
+                    item_id or None,
+                    variation_id,
+                ),
+            )
+            if product is not None:
+                apply_product_to_job(conn, owner, job_id, product, pieces, now)
+            conn.execute(
+                "INSERT INTO job_stage_events (id, owner_sub, print_job_id, from_stage, to_stage, "
+                "entered_at, created_at) VALUES (?, ?, ?, NULL, 'pending', ?, ?)",
+                (new_id(), owner, job_id, now, now),
+            )
+            created += 1
     return created
 
 
@@ -594,7 +607,7 @@ def link_open_jobs(conn: sqlite3.Connection, owner: str, item_id: str, variation
     if product is None:
         return 0
     rows = conn.execute(
-        "SELECT id, quantity FROM print_jobs WHERE owner_sub = ? AND ml_item_id = ? "
+        "SELECT id, name, quantity, sell_price FROM print_jobs WHERE owner_sub = ? AND ml_item_id = ? "
         "AND (ml_variation_id = ? OR ? = '') AND product_id IS NULL AND cancelled_at IS NULL "
         "AND stage != 'done'",
         (owner, item_id, variation_id, variation_id),
@@ -608,7 +621,42 @@ def link_open_jobs(conn: sqlite3.Connection, owner: str, item_id: str, variation
             "UPDATE print_jobs SET quantity = ?, description = ? WHERE id = ?",
             (pieces, f"{title} ×{pieces:g}"[:400], row["id"]),
         )
-        apply_product_to_job(conn, owner, row["id"], product, pieces, now)
+        parts = production_parts(conn, owner, product["id"], pieces, float(row["sell_price"] or 0))
+        if not parts:
+            apply_product_to_job(conn, owner, row["id"], product, pieces, now)
+            continue
+        # Kit: o job existente fica com o primeiro produto e os demais ganham um job cada.
+        for index, part in enumerate(parts):
+            job_id = row["id"]
+            if index:
+                job_id = new_id()
+                conn.execute(
+                    "INSERT INTO print_jobs (id, owner_sub, name, status, stage, priority, "
+                    "customer_name, company_id, created_at, updated_at, ml_order_id, ml_item_id, "
+                    "ml_variation_id) SELECT ?, owner_sub, name, 'pending', 'pending', priority, "
+                    "customer_name, company_id, ?, ?, ml_order_id, ml_item_id, ml_variation_id "
+                    "FROM print_jobs WHERE id = ?",
+                    (job_id, now, now, row["id"]),
+                )
+                conn.execute(
+                    "INSERT INTO job_stage_events (id, owner_sub, print_job_id, from_stage, "
+                    "to_stage, entered_at, created_at) VALUES (?, ?, ?, NULL, 'pending', ?, ?)",
+                    (new_id(), owner, job_id, now, now),
+                )
+            conn.execute(
+                "UPDATE print_jobs SET name = ?, description = ?, quantity = ?, sell_price = ? "
+                "WHERE id = ?",
+                (
+                    f"{row['name']} · {part['name']}"[:200],
+                    f"{title} · {part['name']} ×{part['pieces']:g}"[:400],
+                    part["pieces"],
+                    part["sell_price"],
+                    job_id,
+                ),
+            )
+            child = _product(conn, owner, part["product_id"])
+            if child is not None:
+                apply_product_to_job(conn, owner, job_id, child, part["pieces"], now)
     return len(rows)
 
 

@@ -7,7 +7,7 @@ O pacote leva tudo o que é preciso para subir o sistema em outra máquina:
 * interface já compilada (dist/client), para não exigir Node na máquina nova;
 * banco SQLite consistente, copiado pela API de backup do SQLite;
 * secret.key (chave que decifra segredos guardados no banco);
-* fotos dos produtos (backend/data/product-photos), se existirem;
+* fotos e anexos dos produtos (backend/data/product-photos e product-files), se existirem;
 * .env e app.config.json;
 * executável do painel (ERP PatoBoia.exe) e start.bat;
 * dados do OpenWA (sessão do WhatsApp, chave da API e .env), se existirem;
@@ -339,15 +339,19 @@ def main() -> None:
     data_dir = db_source.parent
     data_rel = Path(db_rel).parent.as_posix()
     photos_count = 0
+    attachments_count = 0
     for item in sorted(data_dir.iterdir()) if data_dir.is_dir() else []:
         name = item.name
         if item.is_dir():
-            if name != "product-photos":
+            if name not in ("product-photos", "product-files"):
                 continue  # backups/, tmp-* etc. não entram
             for photo in sorted(item.rglob("*")):
                 if photo.is_file():
-                    add_file(photo, f"{data_rel}/{photo.relative_to(data_dir).as_posix()}", "fotos")
-                    photos_count += 1
+                    add_file(photo, f"{data_rel}/{photo.relative_to(data_dir).as_posix()}", "fotos" if name == "product-photos" else "anexos")
+                    if name == "product-photos":
+                        photos_count += 1
+                    else:
+                        attachments_count += 1
             continue
         if name.startswith(db_source.name) or name.endswith(".bak"):
             continue  # o banco já foi; WAL/SHM e .bak antigos ficam de fora
@@ -358,7 +362,7 @@ def main() -> None:
             add_file(item, f"{data_rel}/{name}", "segredo", secret=True)
         else:
             add_file(item, f"{data_rel}/{name}", "dados")
-    print(f"    fotos: {photos_count}")
+    print(f"    fotos: {photos_count} · anexos: {attachments_count}")
 
     # 5. .env e OpenWA.
     print("5/6 Configuração e segredos...")
@@ -420,6 +424,7 @@ def main() -> None:
             "codigo": code_count,
             "dist": dist_count,
             "fotos": photos_count,
+            "anexos": attachments_count,
         },
         "arquivos": entries,
     }

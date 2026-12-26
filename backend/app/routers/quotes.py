@@ -15,6 +15,7 @@ from ._common import confirmed, error, json_body, new_id, now_ms, num, text
 from ..component_usage import copy_product_components
 from ..filament_usage import material_label
 from ..job_changes import is_cancelled
+from ..kits import production_parts
 from .finished_stock import check_quote_reservations, consume_for_invoice
 from .jobs import copy_product_checklist, remove_job
 
@@ -176,7 +177,8 @@ def open_production_card(
     agregados (× peças) e checklist. Peças atendidas pelo estoque de prontos
     (`from_stock`) não vão para a produção: o card leva só o restante, e o item
     todo atendido pelo estoque não abre card. Assim cada peça tem máquina, tempo e falha
-    próprios e concluir baixa exatamente o que foi vendido. Se o negócio voltar
+    próprios e concluir baixa exatamente o que foi vendido. Kit abre um card por
+    produto filho, pelo mesmo motivo. Se o negócio voltar
     para uma fase anterior, os cards saem da produção (veja
     `production_jobs_to_remove`); ao voltar para "Produzindo", nascem de novo.
     """
@@ -212,6 +214,7 @@ def open_production_card(
         if not items:
             # Tudo sai do estoque de prontos: nada a produzir.
             return
+    works = []
     for item in items:
         ordered = float(item["quantity"] or 0) if item is not None else 0.0
         stocked = float(item["from_stock"] or 0) if item is not None else 0.0
@@ -227,6 +230,21 @@ def open_production_card(
             else float(quote["total"] or 0)
         )
         product_id = item["product_id"] if item is not None else None
+        parts = production_parts(conn, owner, product_id, pieces, sell_price) if product_id else None
+        if parts:
+            for part in parts:
+                works.append(
+                    (
+                        f"{name} · {part['name']}",
+                        f"{item['description']} · {part['name']} ×{part['pieces']:g}"[:400],
+                        part["pieces"],
+                        part["sell_price"],
+                        part["product_id"],
+                    )
+                )
+        else:
+            works.append((name, description, pieces, sell_price, product_id))
+    for name, description, pieces, sell_price, product_id in works:
         product = None
         if product_id:
             product = conn.execute(

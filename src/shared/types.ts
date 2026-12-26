@@ -397,7 +397,33 @@ export type Product = {
   ownerSub: string
   createdAt: number
   updatedAt: number
+  /** Ausente enquanto o servidor da versão anterior não é reiniciado. */
+  isKit?: boolean
+  kit?: ProductKit | null
 }
+/** Produto dentro do kit: o valor gravado no kit e, em current*, o do cadastro. */
+export type KitItem = {
+  productId: string
+  name: string
+  sku: string | null
+  active: boolean
+  quantity: number
+  costPrice: number
+  sellPrice: number
+  version: number
+  currentCostPrice: number
+  currentSellPrice: number
+  currentVersion: number
+  stale: boolean
+}
+export type ProductKit = {
+  /** null = o preço do kit acompanha a soma dos produtos. */
+  manualPrice: number | null
+  suggestedPrice: number
+  stale: boolean
+  items: KitItem[]
+}
+export type TechLink = { label: string; url: string }
 export type ProductVersion = {
   id: string
   productId: string
@@ -412,6 +438,12 @@ export type ProductVersion = {
   productionLotId: string | null
   ownerSub: string
   createdAt: number
+  /** Retrato do produto nesta versão. */
+  name: string | null
+  sku: string | null
+  description: string | null
+  techLinks: TechLink[]
+  techNotes: string | null
 }
 export type ProductComponent = {
   id: string

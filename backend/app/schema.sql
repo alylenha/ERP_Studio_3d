@@ -451,8 +451,30 @@ CREATE TABLE IF NOT EXISTS products (
     cost_breakdown TEXT,
     active INTEGER NOT NULL DEFAULT 1,
     created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
+    updated_at INTEGER NOT NULL,
+    is_kit INTEGER NOT NULL DEFAULT 0
   );
+
+-- Composição do kit (produto com is_kit = 1). Custo, preço e taxas são a foto
+-- do filho quando o kit foi gravado; diferença para o cadastro = desatualizado.
+CREATE TABLE IF NOT EXISTS product_kit_items (
+    id TEXT PRIMARY KEY,
+    owner_sub TEXT NOT NULL,
+    kit_id TEXT NOT NULL,
+    product_id TEXT NOT NULL,
+    quantity REAL NOT NULL DEFAULT 1,
+    position INTEGER NOT NULL DEFAULT 0,
+    cost_price REAL NOT NULL DEFAULT 0,
+    sell_price REAL NOT NULL DEFAULT 0,
+    charges_pct REAL NOT NULL DEFAULT 0,
+    fixed_fee REAL NOT NULL DEFAULT 0,
+    version INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL
+  );
+
+CREATE UNIQUE INDEX IF NOT EXISTS product_kit_items_kit ON product_kit_items(owner_sub, kit_id, product_id);
+
+CREATE INDEX IF NOT EXISTS product_kit_items_product ON product_kit_items(owner_sub, product_id);
 
 CREATE TABLE IF NOT EXISTS product_versions (
     id TEXT PRIMARY KEY,
@@ -467,7 +489,12 @@ CREATE TABLE IF NOT EXISTS product_versions (
     sell_price REAL NOT NULL DEFAULT 0,
     margin_pct REAL NOT NULL DEFAULT 0,
     production_lot_id TEXT,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    name TEXT,
+    sku TEXT,
+    description TEXT,
+    tech_links TEXT,
+    tech_notes TEXT
   );
 
 CREATE TABLE IF NOT EXISTS product_components (
@@ -721,6 +748,22 @@ CREATE TABLE IF NOT EXISTS product_photos (
   );
 
 CREATE INDEX IF NOT EXISTS product_photos_owner_product ON product_photos(owner_sub, product_id, purpose, position);
+
+-- Anexos da ficha técnica (STL, 3MF, PDF...). O arquivo fica em
+-- data/product-files/<stored_name> (fora do banco e do Git). version: versão
+-- vigente do produto quando o arquivo foi enviado.
+CREATE TABLE IF NOT EXISTS product_files (
+    id TEXT PRIMARY KEY,
+    owner_sub TEXT NOT NULL,
+    product_id TEXT NOT NULL,
+    version INTEGER,
+    stored_name TEXT NOT NULL,
+    original_name TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+  );
+
+CREATE INDEX IF NOT EXISTS product_files_owner_product ON product_files(owner_sub, product_id, created_at);
 
 -- Estoque de produtos prontos (acabados): cada linha é uma entrada (+) ou
 -- saída (-) de peças de um produto do catálogo. O saldo é a soma. kind:

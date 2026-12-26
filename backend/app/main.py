@@ -41,11 +41,13 @@ from .routers import (
     invoices,
     job_changes,
     jobs,
+    kits,
     mercadolivre,
     gmail,
     payables,
     photos,
     pricing,
+    product_files,
     products,
     quality,
     quotes,
@@ -262,6 +264,9 @@ async def require_json_body(request: Request, call_next):
         # Fotos de produto chegam como corpo binário image/* (força preflight).
         if not allowed and photos.UPLOAD_PATH.match(path):
             allowed = content_type in photos.UPLOAD_TYPES
+        # Anexos da ficha técnica: octet-stream também força preflight.
+        if not allowed and product_files.UPLOAD_PATH.match(path):
+            allowed = content_type in product_files.UPLOAD_TYPES
         if not allowed:
             return JSONResponse(
                 {"error": "Envie os dados como JSON (Content-Type: application/json)."},
@@ -333,6 +338,8 @@ app.include_router(quotes.router)
 app.include_router(recurring.router)
 app.include_router(quality.router)
 app.include_router(photos.router)
+app.include_router(product_files.router)
+app.include_router(kits.router)
 app.include_router(ai.router)
 app.include_router(alerts.router)
 app.include_router(whatsapp.router)

@@ -120,7 +120,7 @@ export function JobEditModal({
   const { impact } = useImpact(job.id)
   const filaments = materials.filter((material) => material.category !== 'aggregate')
   const activeProducts = products.filter(
-    (product) => product.active || product.id === job.productId,
+    (product) => (product.active && !product.isKit) || product.id === job.productId,
   )
 
   // Produto ou quantidade novos recalculam gramas, tempo e custo pela ficha do
