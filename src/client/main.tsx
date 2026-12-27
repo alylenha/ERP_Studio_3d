@@ -34,14 +34,13 @@ import type {
   Payable,
   Product,
   ProductVersion,
-  ProductionLot,
-  ProductionLotMaterial,
   ProductionLog,
   Quote,
   QuoteItem,
   QuoteNote,
   JobChecklistItem,
   JobStageEvent,
+  ProductCampaign,
   ProductChecklistItem,
   ProductComponent,
   KitItem,
@@ -76,6 +75,14 @@ import { AlertsBell } from './ai-alerts'
 import { QuoteDocument, compositionFor } from './quote-document'
 import { FilamentChart } from './filament-chart'
 import { QualityPanel, QuickFailureModal, canQuickReportFailure } from './quality'
+import {
+  CampaignBar,
+  CampaignModal,
+  ProductCampaigns,
+  productsInCampaign,
+  type CampaignFilter,
+  type CampaignPayload,
+} from './campaigns'
 import { ProductAvatar, ProductPhotos } from './product-photos'
 import { ProductFiles, ProductSheet, SheetContent } from './product-sheet'
 import {
@@ -151,13 +158,13 @@ type ProductionView = 'queue' | 'calculator' | 'products' | 'quality'
 type FinanceView = 'fluxo' | 'extrato' | 'cobrancas' | 'apagar' | 'contas'
 type StatusFilter = 'all' | 'draft' | 'unpaid' | 'paid'
 type MovementFilter = 'all' | 'in' | 'out'
-type FinanceSubtypeFilter = 'all' | 'in' | 'out' | 'invoice' | 'movement'
+type FinanceSubtypeFilter = 'all' | 'invoice' | 'payable' | 'movement' | 'reconciled' | 'unreconciled'
 
-// Uma linha do extrato financeiro unificado: baixas de fatura e lancamentos
-// diretos de caixa aparecem juntos, com a mesma forma.
+// Uma linha do caixa: baixa de conta a receber, baixa de conta a pagar ou
+// lançamento antigo, de antes de tudo nascer de uma conta.
 type FinanceRow = {
   id: string
-  kind: 'invoice' | 'movement'
+  kind: 'invoice' | 'payable' | 'movement'
   title: string
   subtitle: string | null
   date: number
@@ -174,8 +181,20 @@ type FinanceRow = {
   invoiceStatus: string | null
   itemCount: number | null
   settlementId: string | null
+  payableId: string | null
   movement: CashMovement | null
 }
+// Conta em aberto (a receber ou a pagar) esperando a baixa no caixa.
+type OpenBill = {
+  id: string
+  type: 'in' | 'out'
+  title: string
+  partyName: string
+  amount: number
+  dueDate: number | null
+  settle: (preset?: SettlePreset) => void
+}
+type SettlePreset = { accountId: string; date: number }
 type CreateKey =
   | 'invoices'
   | 'recurring'
@@ -190,7 +209,6 @@ type CreateKey =
   | 'supply'
   | 'supply-usage'
   | 'material-lot'
-  | 'production-lot'
 
 const MODULES: { id: Module; label: string }[] = [
   { id: 'dashboard', label: 'Painel' },
@@ -208,7 +226,7 @@ const HEADERS: Record<Module, { title: string; subtitle: string; action: string 
   },
   financeiro: {
     title: 'Financeiro',
-    subtitle: 'Faturas, lançamentos de caixa e contas em um único fluxo.',
+    subtitle: 'Contas a receber e a pagar, baixa no caixa e conciliação com o banco.',
     action: 'Novo lançamento',
   },
   crm: {
@@ -371,9 +389,6 @@ const initials = (value: string) =>
     .map((part) => part[0]?.toUpperCase() ?? '')
     .join('') || '—'
 
-const lotUnitOf = (lots: MaterialLot[], lotId: string) =>
-  lots.find((lot) => lot.id === lotId)?.unit ?? 'kg'
-
 // Nome padrão do filamento: marca + tipo + acabamento + cor, sem partes vazias.
 // O acabamento "comum" fica de fora (não diferencia nada).
 const defaultFilamentName = (values: Record<string, string>) =>
@@ -413,13 +428,13 @@ const isOverdue = (invoice: Invoice) =>
   (invoice.dueDate as number) < new Date().setHours(0, 0, 0, 0)
 
 function invoiceStatus(invoice: Invoice) {
-  if (isPaid(invoice)) return { label: 'Paga', tone: 'paid' }
+  if (isPaid(invoice)) return { label: 'Recebida', tone: 'paid' }
   if (isCancelled(invoice)) return { label: 'Cancelada', tone: 'draft' }
   if (isDraft(invoice)) return { label: 'Rascunho', tone: 'draft' }
   if (isOverdue(invoice)) return { label: 'Em atraso', tone: 'overdue' }
   // Recebeu parte (entrada ou parcelas), falta o resto.
   if (invoice.status.toLowerCase() === 'partial') return { label: 'Parcial', tone: 'unpaid' }
-  return { label: 'Não paga', tone: 'unpaid' }
+  return { label: 'Em aberto', tone: 'unpaid' }
 }
 
 function jobStatus(status: string) {
@@ -603,6 +618,8 @@ type Field = {
   // Valor usado quando o campo fica em branco; aparece como placeholder.
   autoValue?: (values: Record<string, string>) => string
   hint?: string
+  // Texto da opção vazia de um select opcional.
+  emptyLabel?: string
   // Campo condicional: só aparece (e só é enviado) quando devolve true.
   visible?: (values: Record<string, string>) => boolean
 }
@@ -622,23 +639,12 @@ const monthLabel = (month: string) => {
 
 const CREATE: Record<CreateKey, { title: string; endpoint: string; fields: Field[] }> = {
   invoices: {
-    title: 'Nova fatura',
+    title: 'Nova conta a receber',
     endpoint: '/api/invoices',
     fields: [
       { key: 'number', label: 'Número da fatura', required: true, placeholder: 'INV-1042' },
-      { key: 'partner_id', label: 'Partner', type: 'select', required: true },
+      { key: 'partner_id', label: 'Cliente', type: 'select', required: true },
       { key: 'total', label: 'Valor total (R$)', type: 'number', required: true, placeholder: '0,00' },
-      {
-        key: 'status',
-        label: 'Status',
-        type: 'select',
-        defaultValue: 'draft',
-        options: [
-          { value: 'draft', label: 'Rascunho' },
-          { value: 'unpaid', label: 'Não paga' },
-          { value: 'paid', label: 'Paga' },
-        ],
-      },
       {
         key: 'due_date',
         label: 'Vencimento',
@@ -671,34 +677,50 @@ const CREATE: Record<CreateKey, { title: string; endpoint: string; fields: Field
   },
   movement: {
     title: 'Novo lançamento',
-    endpoint: '/api/cash-movements',
+    endpoint: '/api/finance-entries',
     fields: [
-      { key: 'cash_account_id', label: 'Caixa', type: 'select', required: true },
       {
         key: 'type',
         label: 'Tipo',
         type: 'select',
-        defaultValue: 'in',
+        required: true,
+        defaultValue: 'out',
         options: [
-          { value: 'in', label: 'Entrada' },
-          { value: 'out', label: 'Saída' },
+          { value: 'out', label: 'Conta a pagar' },
+          { value: 'in', label: 'Conta a receber' },
         ],
       },
       { key: 'amount', label: 'Valor (R$)', type: 'number', required: true, placeholder: '0,00' },
-      { key: 'description', label: 'Descrição', required: true, placeholder: 'Venda de peças' },
+      { key: 'description', label: 'Descrição', required: true, placeholder: 'Rolo de PLA, venda de peças…' },
       { key: 'category', label: 'Categoria', placeholder: 'Vendas, Insumos…' },
       {
         key: 'party_type',
         label: 'Vinculado a',
         type: 'select',
-        defaultValue: 'customer',
+        required: true,
+        defaultValue: 'supplier',
         options: [
           { value: 'customer', label: 'Cliente' },
           { value: 'supplier', label: 'Fornecedor' },
         ],
       },
       { key: 'party_id', label: 'Cadastro', type: 'select', required: true },
-      { key: 'date', label: 'Data', type: 'date', required: true, defaultValue: today },
+      { key: 'due_date', label: 'Vencimento', type: 'date', required: true, defaultValue: today },
+      {
+        key: 'cash_account_id',
+        label: 'Já baixar no caixa',
+        type: 'select',
+        emptyLabel: 'Não, deixar em aberto',
+        hint: 'Escolha o caixa só se o dinheiro já entrou ou saiu.',
+      },
+      {
+        key: 'date',
+        label: 'Data da baixa',
+        type: 'date',
+        required: true,
+        defaultValue: today,
+        visible: (values) => Boolean(values.cash_account_id),
+      },
     ],
   },
   payable: {
@@ -910,11 +932,11 @@ const CREATE: Record<CreateKey, { title: string; endpoint: string; fields: Field
         label: 'Lançar no financeiro',
         type: 'select',
         required: true,
-        defaultValue: 'paid',
+        defaultValue: 'pending',
         options: [
-          { value: 'paid', label: 'Pago agora (saída no caixa)' },
-          { value: 'pending', label: 'A pagar (com vencimento)' },
-          { value: 'none', label: 'Não lançar' },
+          { value: 'pending', label: 'Conta a pagar (com vencimento)' },
+          { value: 'paid', label: 'Conta a pagar já baixada no caixa' },
+          { value: 'none', label: 'Não lançar (só estoque)' },
         ],
       },
       {
@@ -930,31 +952,9 @@ const CREATE: Record<CreateKey, { title: string; endpoint: string; fields: Field
         type: 'date',
         required: true,
         visible: (values) => values.payment_mode === 'pending',
-        hint: 'Fica em Financeiro › A pagar e só sai do caixa quando você marcar como pago.',
+        hint: 'Fica em Financeiro › A pagar e só sai do caixa quando você der baixa.',
       },
       { key: 'notes', label: 'Observações', placeholder: 'Compra promocional' },
-    ],
-  },
-  'production-lot': {
-    title: 'Novo lote de produção',
-    endpoint: '/api/production-lots',
-    fields: [
-      { key: 'code', label: 'Código do lote', placeholder: 'PRD-001' },
-      { key: 'name', label: 'Nome do lote', required: true, placeholder: 'Chaveiros personalizados' },
-      { key: 'quantity_pieces', label: 'Peças no lote', type: 'number', required: true, defaultValue: '10' },
-      { key: 'piece_weight_g', label: 'Peso por peça (g)', type: 'number', placeholder: '45' },
-      {
-        key: 'status',
-        label: 'Status',
-        type: 'select',
-        defaultValue: 'planned',
-        options: [
-          { value: 'planned', label: 'Planejado' },
-          { value: 'printing', label: 'Imprimindo' },
-          { value: 'done', label: 'Concluído' },
-        ],
-      },
-      { key: 'notes', label: 'Observações' },
     ],
   },
 }
@@ -1038,13 +1038,15 @@ function CreateModal({
       ...previous,
       [field.key]: value,
       ...(field.key === 'party_type' ? { party_id: '' } : {}),
+      // Conta a pagar costuma ser de fornecedor; a receber, de cliente.
+      ...(configKey === 'movement' && field.key === 'type'
+        ? { party_type: value === 'in' ? 'customer' : 'supplier', party_id: '' }
+        : {}),
     }))
   }
 
   const missingParty =
     configKey === 'movement' && optionsFor({ key: 'party_id', label: '' }).length === 0
-  const missingAccount =
-    configKey === 'movement' && accountOptions.length === 0
   const missingCompany =
     (configKey === 'invoices' || configKey === 'recurring') && companyOptions.length === 0
 
@@ -1055,7 +1057,7 @@ function CreateModal({
     setError('')
     try {
       await onCreate(
-        configKey === 'invoices' && values.status !== 'paid'
+        configKey === 'invoices'
           ? { ...values, __plan: JSON.stringify(plan) }
           : values,
       )
@@ -1099,7 +1101,7 @@ function CreateModal({
                   required={field.required}
                   onChange={(event) => selectValue(field, event.target.value)}
                 >
-                  <option value="">Selecione…</option>
+                  <option value="">{field.emptyLabel ?? 'Selecione…'}</option>
                   {options.map((option) => (
                     <option key={option.value} value={option.value}>
                       {option.label}
@@ -1175,7 +1177,7 @@ function CreateModal({
             </label>
           )
         })}
-        {configKey === 'invoices' && values.status !== 'paid' && (
+        {configKey === 'invoices' && (
           <InstallmentPlanFields
             total={toNumber(values.total ?? '')}
             draft={plan}
@@ -1197,7 +1199,7 @@ function CreateModal({
           <button
             type="submit"
             className="primary"
-            disabled={busy || missingParty || missingAccount || missingCompany}
+            disabled={busy || missingParty || missingCompany}
           >
             {busy ? 'Salvando…' : 'Salvar'}
           </button>
@@ -1214,6 +1216,7 @@ function SettleModal({
   installment,
   installmentCount,
   balance,
+  preset,
   onClose,
   onConfirm,
 }: {
@@ -1225,11 +1228,12 @@ function SettleModal({
   installmentCount?: number
   // Quanto falta receber (da parcela ou da fatura). Pode receber menos: o resto fica em aberto.
   balance: number
+  preset?: SettlePreset
   onClose: () => void
   onConfirm: (accountId: string, date: string, amount: number) => Promise<void>
 }) {
-  const [accountId, setAccountId] = useState(accounts[0]?.id ?? '')
-  const [date, setDate] = useState(today())
+  const [accountId, setAccountId] = useState(preset?.accountId ?? accounts[0]?.id ?? '')
+  const [date, setDate] = useState(preset ? localDate(preset.date) : today())
   const [amountText, setAmountText] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -1257,7 +1261,7 @@ function SettleModal({
     <div className="overlay" role="presentation" onClick={onClose}>
       <form className="modal" onClick={(event) => event.stopPropagation()} onSubmit={submit}>
         <div className="modal-head">
-          <h2>Baixar fatura</h2>
+          <h2>Baixar conta a receber</h2>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Fechar">
             <Icon name="close" size={15} />
           </button>
@@ -1268,7 +1272,7 @@ function SettleModal({
             <strong># {invoice.number}</strong>
           </span>
           <span>
-            <small>Cliente</small>
+            <small>Recebido de</small>
             <strong>{clientName}</strong>
           </span>
           {installment && (
@@ -1328,6 +1332,12 @@ function SettleModal({
       </form>
     </div>
   )
+}
+
+const FINANCE_KIND: Record<FinanceRow['kind'], string> = {
+  invoice: 'Baixa de conta a receber',
+  payable: 'Baixa de conta a pagar',
+  movement: 'Lançamento antigo, sem conta vinculada',
 }
 
 const LOT_STATUS: Record<MaterialLot['status'], { label: string; tone: string }> = {
@@ -1530,16 +1540,18 @@ function CancelLotModal({
 function PayPayableModal({
   payable,
   accounts,
+  preset,
   onClose,
   onConfirm,
 }: {
   payable: Payable
   accounts: CashAccount[]
+  preset?: SettlePreset
   onClose: () => void
   onConfirm: (accountId: string, date: string) => Promise<void>
 }) {
-  const [accountId, setAccountId] = useState(accounts[0]?.id ?? '')
-  const [date, setDate] = useState(today())
+  const [accountId, setAccountId] = useState(preset?.accountId ?? accounts[0]?.id ?? '')
+  const [date, setDate] = useState(preset ? localDate(preset.date) : today())
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
@@ -1562,7 +1574,7 @@ function PayPayableModal({
     <div className="overlay" role="presentation" onClick={onClose}>
       <form className="modal" onClick={(event) => event.stopPropagation()} onSubmit={submit}>
         <div className="modal-head">
-          <h2>Pagar conta</h2>
+          <h2>Baixar conta a pagar</h2>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Fechar">
             <Icon name="close" size={15} />
           </button>
@@ -1608,7 +1620,7 @@ function PayPayableModal({
             Cancelar
           </button>
           <button type="submit" className="primary" disabled={busy || !accountId}>
-            {busy ? 'Pagando…' : 'Confirmar pagamento'}
+            {busy ? 'Baixando…' : 'Confirmar baixa'}
           </button>
         </div>
       </form>
@@ -1656,10 +1668,10 @@ type DeleteTarget =
   | { kind: 'recurring'; recurring: RecurringInvoice }
   | { kind: 'quote'; quote: Quote }
   | { kind: 'product'; product: Product }
+  | { kind: 'campaign'; campaign: ProductCampaign }
   | { kind: 'material'; material: Material }
   | { kind: 'material-usage'; usage: MaterialUsage }
   | { kind: 'material-lot'; lot: MaterialLot }
-  | { kind: 'production-lot'; lot: ProductionLot }
 
 function ConfirmDeleteModal({
   title,
@@ -2103,7 +2115,6 @@ function ProductPanel({
   versions,
   checklist,
   components,
-  productionLotName,
   onActivate,
   onLoad,
   onEdit,
@@ -2116,12 +2127,12 @@ function ProductPanel({
   onDeleteChecklist,
   onRefreshKit,
   onOpenProduct,
+  campaigns,
 }: {
   product: Product
   versions: ProductVersion[]
   checklist: ProductChecklistItem[]
   components: ProductComponent[]
-  productionLotName: string
   onActivate: (product: Product, version: ProductVersion) => Promise<void>
   onLoad: (product: Product, version: ProductVersion) => void
   onEdit: (product: Product) => void
@@ -2137,6 +2148,7 @@ function ProductPanel({
   onDeleteChecklist: (item: ProductChecklistItem) => Promise<void>
   onRefreshKit: (product: Product, items: KitItem[]) => void
   onOpenProduct: (productId: string) => void
+  campaigns: ReactNode
 }) {
   const [taskLabel, setTaskLabel] = useState('')
   const [taskStage, setTaskStage] = useState('prep')
@@ -2212,15 +2224,6 @@ function ProductPanel({
               <strong>{product.sku || '—'}</strong>
             </div>
           </div>
-          {!product.isKit && (
-            <div className="party">
-              <small>Lote de origem</small>
-              <div className="party-row">
-                <span className="party-avatar">{initials(productionLotName)}</span>
-                <strong>{productionLotName}</strong>
-              </div>
-            </div>
-          )}
         </div>
       </div>
 
@@ -2250,6 +2253,8 @@ function ProductPanel({
           </span>
         </div>
       </div>
+
+      {campaigns}
 
       <KitComposition product={product} onRefresh={onRefreshKit} onOpen={onOpenProduct} />
 
@@ -2451,7 +2456,7 @@ function ProductPanel({
       {product.isKit ? (
         <p className="calc-hint">
           Filamento, insumos e checklist são de cada produto. No orçamento, o kit abre um job por
-          produto.
+          produto. Se tiver agregados próprios, abre também um job de montagem, que dá baixa neles.
         </p>
       ) : (
         <>
@@ -2721,6 +2726,8 @@ function App() {
   const [payables, setPayables] = useState<Payable[]>([])
   const [selectedPayableId, setSelectedPayableId] = useState<string | null>(null)
   const [payingPayable, setPayingPayable] = useState<Payable | null>(null)
+  // Caixa e data já preenchidos quando a baixa vem da conciliação.
+  const [settlePreset, setSettlePreset] = useState<SettlePreset | undefined>()
   const [receivingLot, setReceivingLot] = useState<MaterialLot | null>(null)
   const [adjusting, setAdjusting] = useState<AdjustTarget | null>(null)
   const [adjustVersion, setAdjustVersion] = useState(0)
@@ -2736,8 +2743,6 @@ function App() {
 
   const [materialLots, setMaterialLots] = useState<MaterialLot[]>([])
   const [productionLogs, setProductionLogs] = useState<ProductionLog[]>([])
-  const [productionLots, setProductionLots] = useState<ProductionLot[]>([])
-  const [productionLotMaterials, setProductionLotMaterials] = useState<ProductionLotMaterial[]>([])
   const [products, setProducts] = useState<Product[]>([])
   const [productVersions, setProductVersions] = useState<ProductVersion[]>([])
   const [quotes, setQuotes] = useState<Quote[]>([])
@@ -2774,7 +2779,12 @@ function App() {
   const [jobLogVersion, setJobLogVersion] = useState(0)
   const [showCancelledJobs, setShowCancelledJobs] = useState(false)
   const [selectedProductId, setSelectedProductId] = useState<string | null>(null)
+  // Campanhas: null = o servidor ainda não tem a rota (falta fechar e abrir o ERP).
+  const [campaigns, setCampaigns] = useState<ProductCampaign[] | null>(null)
+  const [campaignFilter, setCampaignFilter] = useState<CampaignFilter>('all')
+  const [campaignEditor, setCampaignEditor] = useState<{ campaign: ProductCampaign | null } | null>(null)
   // Kit em montagem (product null = novo), atualização de filhos e aviso de impacto.
+  const [kitsReady, setKitsReady] = useState(false)
   const [kitEditor, setKitEditor] = useState<{ product: Product | null } | null>(null)
   const [kitRefresh, setKitRefresh] = useState<{ product: Product; items: KitItem[] } | null>(null)
   const [kitQuestion, setKitQuestion] = useState<{
@@ -2783,7 +2793,6 @@ function App() {
   } | null>(null)
   const [selectedQuoteId, setSelectedQuoteId] = useState<string | null>(null)
   const [selectedLotId, setSelectedLotId] = useState<string | null>(null)
-  const [selectedProductionLotId, setSelectedProductionLotId] = useState<string | null>(null)
   const [quoteDraft, setQuoteDraft] = useState<{
     quote: Quote | null
     partnerId?: string | null
@@ -2794,8 +2803,6 @@ function App() {
     inputs: PricingInputs
     productId: string | null
   } | null>(null)
-  const [consumptionQty, setConsumptionQty] = useState('')
-  const [consumptionLotId, setConsumptionLotId] = useState('')
 
   // Estoque de prontos: carregado à parte, a cada loadAll.
   const [finishedStock, setFinishedStock] = useState<FinishedStockItem[]>([])
@@ -2814,8 +2821,20 @@ function App() {
     }
   }
 
+  async function loadCampaigns() {
+    try {
+      const data = await request<{ product_campaigns: ProductCampaign[] }>('/api/product-campaigns')
+      setCampaigns(data.product_campaigns)
+    } catch (reason) {
+      // Servidor antigo sem a rota: a separação some, o resto do ERP segue.
+      if (reason instanceof RequestError && reason.status === 404) setCampaigns(null)
+      else setError('Não foi possível carregar as campanhas.')
+    }
+  }
+
   async function loadAll() {
     void loadFinishedStock()
+    void loadCampaigns()
     const [
       companyData,
       contactData,
@@ -2831,8 +2850,6 @@ function App() {
       recurringData,
       occurrenceData,
       materialLotData,
-      productionLotData,
-      consumptionData,
       productionLogData,
       productData,
       versionData,
@@ -2865,12 +2882,8 @@ function App() {
           '/api/recurring-invoices/occurrences',
         ),
         request<{ material_lots: MaterialLot[] }>('/api/material-lots'),
-        request<{ production_lots: ProductionLot[] }>('/api/production-lots'),
-        request<{ production_lot_materials: ProductionLotMaterial[] }>(
-          '/api/production-lot-materials',
-        ),
         request<{ production_logs: ProductionLog[] }>('/api/production-logs'),
-        request<{ products: Product[] }>('/api/products'),
+        request<{ products: Product[]; kitExtras?: boolean }>('/api/products'),
         request<{ product_versions: ProductVersion[] }>('/api/product-versions'),
         request<{ quotes: Quote[] }>('/api/quotes'),
         request<{ quote_items: QuoteItem[] }>('/api/quote-items'),
@@ -2903,10 +2916,9 @@ function App() {
     setRecurringInvoices(recurringData.recurring_invoices)
     setRecurringOccurrences(occurrenceData.recurring_invoice_occurrences)
     setMaterialLots(materialLotData.material_lots)
-    setProductionLots(productionLotData.production_lots)
-    setProductionLotMaterials(consumptionData.production_lot_materials)
     setProductionLogs(productionLogData.production_logs)
     setProducts(productData.products)
+    setKitsReady(productData.kitExtras === true)
     setProductVersions(versionData.product_versions)
     setQuotes(quoteData.quotes)
     setQuoteItems(quoteItemData.quote_items)
@@ -2964,6 +2976,12 @@ function App() {
 
   async function reversePayable(payable: Payable) {
     if (busy) return
+    if (
+      !window.confirm(
+        'Estornar a baixa? O lançamento sai do caixa e a conta volta a ficar em aberto.',
+      )
+    )
+      return
     setBusy(true)
     try {
       await request(`/api/payables/${payable.id}/reverse`, {
@@ -2979,11 +2997,12 @@ function App() {
     }
   }
 
-  function openPayment(payable: Payable) {
+  function openPayment(payable: Payable, preset?: SettlePreset) {
     if (!cashAccounts.some((account) => account.active)) {
       setError('Crie um caixa em Financeiro › Contas antes de pagar contas.')
       return
     }
+    setSettlePreset(preset)
     setPayingPayable(payable)
   }
 
@@ -3129,7 +3148,9 @@ function App() {
     companies.find((company) => company.id === companyId)?.name ?? 'Cliente removido'
 
   const clientName = (invoice: Invoice) =>
-    invoice.partnerId
+    invoice.supplierId
+      ? suppliers.find((supplier) => supplier.id === invoice.supplierId)?.name ?? 'Fornecedor removido'
+      : invoice.partnerId
       ? companies.find((company) => company.id === invoice.partnerId)?.name ?? invoice.partnerId
       : 'Sem cliente'
 
@@ -3177,13 +3198,14 @@ function App() {
         query &&
         !(
           invoice.number.toLowerCase().includes(query) ||
-          clientName(invoice).toLowerCase().includes(query)
+          clientName(invoice).toLowerCase().includes(query) ||
+          (invoice.description ?? '').toLowerCase().includes(query)
         )
       )
         return false
       return true
     })
-  }, [invoices, statusFilter, companyFilter, search, companies])
+  }, [invoices, statusFilter, companyFilter, search, companies, suppliers])
 
   const activeInvoice =
     filteredInvoices.find((invoice) => invoice.id === selectedInvoiceId) ?? filteredInvoices[0] ?? null
@@ -3201,10 +3223,13 @@ function App() {
     [...activeInstallments].sort((a, b) => a.seq - b.seq).find((part) => part.status !== 'paid') ?? null
 
   const invoiceTabs: { id: StatusFilter; label: string; count: number }[] = [
-    { id: 'all', label: 'Todas as faturas', count: invoices.length },
-    { id: 'draft', label: 'Rascunho', count: invoices.filter(isDraft).length },
-    { id: 'unpaid', label: 'Não pagas', count: openInvoices.length },
-    { id: 'paid', label: 'Pagas', count: paidInvoices.length },
+    { id: 'all', label: 'Todas', count: invoices.length },
+    // Rascunho só existe em faturas antigas.
+    ...(invoices.some(isDraft)
+      ? [{ id: 'draft' as const, label: 'Rascunho', count: invoices.filter(isDraft).length }]
+      : []),
+    { id: 'unpaid', label: 'Em aberto', count: openInvoices.filter((invoice) => !isDraft(invoice)).length },
+    { id: 'paid', label: 'Recebidas', count: paidInvoices.length },
   ]
 
   const totalBalance = cashAccounts.reduce((sum, account) => sum + account.balance, 0)
@@ -3240,6 +3265,13 @@ function App() {
     ? invoiceSettlements.find((settlement) => settlement.cashMovementId === activeMovement.id) ?? null
     : null
 
+  const activeMovementPayable = activeMovement
+    ? payables.find(
+        (payable) =>
+          payable.cashMovementId === activeMovement.id || payable.refundMovementId === activeMovement.id,
+      ) ?? null
+    : null
+
   const movementTabs: { id: MovementFilter; label: string; count: number }[] = [
     { id: 'all', label: 'Todos', count: cashMovements.length },
     { id: 'in', label: 'Entradas', count: cashMovements.filter((movement) => movement.type === 'in').length },
@@ -3262,11 +3294,11 @@ function App() {
       return {
         id: `settlement-${settlement.id}`,
         kind: 'invoice',
-        title: invoice ? `Fatura # ${invoice.number}` : 'Fatura removida',
+        title: invoice ? invoice.description ?? `Fatura # ${invoice.number}` : 'Fatura removida',
         subtitle: invoice ? clientName(invoice) : null,
         date: movement?.date ?? settlement.createdAt,
         type: 'in',
-        label: 'Baixa de fatura',
+        label: 'Recebimento',
         amount: settlement.amount,
         partyName: invoice ? clientName(invoice) : null,
         accountName: account?.name ?? null,
@@ -3280,23 +3312,33 @@ function App() {
           ? invoiceItems.filter((item) => item.invoiceId === invoice.id).length
           : 0,
         settlementId: settlement.id,
+        payableId: null,
         movement,
       }
     })
 
     const settledMovementIds = new Set(invoiceSettlements.map((item) => item.cashMovementId))
+    const payableByMovement = new Map(
+      payables
+        .filter((payable) => payable.cashMovementId)
+        .map((payable) => [payable.cashMovementId as string, payable.id]),
+    )
     const movementRows: FinanceRow[] = cashMovements
       .filter((movement) => !settledMovementIds.has(movement.id))
       .map((movement) => {
         const account = accountOf(movement)
         return {
           id: `movement-${movement.id}`,
-          kind: 'movement',
+          kind: payableByMovement.has(movement.id) ? 'payable' : 'movement',
           title: movement.description,
           subtitle: partyName(movement),
           date: movement.date,
           type: movement.type,
-          label: movement.type === 'in' ? 'Entrada' : 'Saida',
+          label: payableByMovement.has(movement.id)
+            ? 'Pagamento'
+            : movement.type === 'in'
+              ? 'Entrada'
+              : 'Saída',
           amount: movement.amount,
           partyName: partyName(movement),
           accountName: account?.name ?? null,
@@ -3308,21 +3350,22 @@ function App() {
           invoiceStatus: null,
           itemCount: null,
           settlementId: null,
+          payableId: payableByMovement.get(movement.id) ?? null,
           movement,
         }
       })
 
     return [...invoiceRows, ...movementRows].sort((a, b) => b.date - a.date)
-  }, [invoiceSettlements, cashMovements, invoices, invoiceItems, cashAccounts, companies, suppliers])
+  }, [invoiceSettlements, cashMovements, invoices, invoiceItems, payables, cashAccounts, companies, suppliers])
 
   const filteredFinanceRows = useMemo(() => {
     const query = search.trim().toLowerCase()
     return financeRows.filter((row) => {
       if (movementFilter !== 'all' && row.type !== movementFilter) return false
-      if (financeSubtypeFilter === 'in' && row.type !== 'in') return false
-      if (financeSubtypeFilter === 'out' && row.type !== 'out') return false
-      if (financeSubtypeFilter === 'invoice' && row.kind !== 'invoice') return false
-      if (financeSubtypeFilter === 'movement' && row.kind !== 'movement') return false
+      if (['invoice', 'payable', 'movement'].includes(financeSubtypeFilter) && row.kind !== financeSubtypeFilter)
+        return false
+      if (financeSubtypeFilter === 'reconciled' && !row.movement?.bankLineId) return false
+      if (financeSubtypeFilter === 'unreconciled' && row.movement?.bankLineId) return false
       if (accountFilter !== 'all' && row.movement?.cashAccountId !== accountFilter) return false
       if (companyFilter !== 'all' && row.movement?.partyId !== companyFilter) return false
       if (query) {
@@ -3348,7 +3391,11 @@ function App() {
     payables.flatMap((payable) => [payable.cashMovementId, payable.refundMovementId]).filter(Boolean),
   )
   const bulkDeletable = checkedFinanceRows.filter(
-    (row) => row.kind === 'movement' && row.movement && !payableMovementIds.has(row.movement.id),
+    (row) =>
+      row.kind === 'movement' &&
+      row.movement &&
+      !row.movement.bankLineId &&
+      !payableMovementIds.has(row.movement.id),
   )
   const bulkBlocked = checkedFinanceRows.length - bulkDeletable.length
 
@@ -3725,11 +3772,48 @@ function App() {
   }
 
   function openKitEditor(product: Product | null) {
-    if (products.some((item) => item.isKit === undefined)) {
+    if (!kitsReady) {
       setError('Feche e abra o ERP para liberar os kits: o servidor ainda está na versão anterior.')
       return
     }
     setKitEditor({ product })
+  }
+
+  const currentCampaign = campaigns?.find((campaign) => campaign.current) ?? null
+  const createdNotice = (name: string) =>
+    `${name} criado${currentCampaign ? ` na campanha ${currentCampaign.name}` : ''}.`
+
+  async function saveCampaign(campaign: ProductCampaign | null, payload: CampaignPayload) {
+    const saved = await request<{ product_campaign: ProductCampaign }>(
+      campaign ? `/api/product-campaigns/${campaign.id}` : '/api/product-campaigns',
+      { method: campaign ? 'PATCH' : 'POST', body: JSON.stringify(payload) },
+    )
+    await loadCampaigns()
+    filterByCampaign(saved.product_campaign.id)
+    setNotice(`Campanha ${payload.name} ${campaign ? 'salva' : 'criada'}.`)
+  }
+
+  function filterByCampaign(filter: CampaignFilter) {
+    setCampaignFilter(filter)
+    setSelectedProductId(null)
+  }
+
+  async function setProductCampaigns(product: Product, campaignIds: string[]) {
+    if (busy) return
+    setBusy(true)
+    // Continua no detalhe mesmo que o produto saia da campanha filtrada.
+    setSelectedProductId(product.id)
+    try {
+      await request(`/api/products/${product.id}/campaigns`, {
+        method: 'PUT',
+        body: JSON.stringify({ campaign_ids: campaignIds }),
+      })
+      await loadCampaigns()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Não foi possível mudar as campanhas.')
+    } finally {
+      setBusy(false)
+    }
   }
 
   async function saveKit(product: Product | null, payload: KitPayload) {
@@ -3739,7 +3823,7 @@ function App() {
     )
     await loadAll()
     setSelectedProductId(saved.product.id)
-    setNotice(product ? `Nova versão de ${payload.name} salva.` : `${payload.name} criado.`)
+    setNotice(product ? `Nova versão de ${payload.name} salva.` : createdNotice(payload.name))
   }
 
   async function confirmKitRefresh(target: { product: Product; items: KitItem[] }, confirmation: string) {
@@ -3788,7 +3872,6 @@ function App() {
       cost_price: payload.result.costPerPiece,
       sell_price: payload.result.salePrice,
       margin_pct: payload.result.effectiveMarginPct,
-      production_lot_id: payload.inputs.productionLotId || null,
       material_id: payload.inputs.materialId || null,
       inputs: JSON.stringify(payload.inputs),
       cost_breakdown: JSON.stringify(payload.result.lines),
@@ -3805,6 +3888,7 @@ function App() {
         productId: saved.product.id,
       }))
     await loadAll()
+    if (!target) setNotice(createdNotice(body.name))
     if (target) {
       // Volta ao detalhe do produto, já com a versão nova vigente.
       setSelectedProductId(target.id)
@@ -3889,48 +3973,6 @@ function App() {
     const inputs = parseVersionInputs(version.inputs) ?? DEFAULT_PRICING_INPUTS
     setCalculatorSeed({ token: Date.now(), inputs, productId: product.id })
     setProductionView('calculator')
-  }
-
-  async function consumeMaterialLot(productionLot: ProductionLot) {
-    if (busy) return
-    const quantity = toNumber(consumptionQty)
-    if (!quantity) {
-      setError('Informe a quantidade consumida do lote de compra.')
-      return
-    }
-    setBusy(true)
-    setError('')
-    try {
-      await request(`/api/production-lots/${productionLot.id}/materials`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ material_lot_id: selectedLotId, quantity }),
-      })
-      setConsumptionQty('')
-      await loadAll()
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Não foi possível registrar o consumo.')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  async function deleteConsumption(row: ProductionLotMaterial) {
-    if (busy) return
-    if (!window.confirm('Remover este consumo e devolver o material ao lote de compra?')) return
-    setBusy(true)
-    try {
-      await request(`/api/production-lot-materials/${row.id}`, {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ confirmation: 'apagar' }),
-      })
-      await loadAll()
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Não foi possível remover o consumo.')
-    } finally {
-      setBusy(false)
-    }
   }
 
   async function saveQuote(payload: {
@@ -4198,8 +4240,11 @@ function App() {
     await loadAll()
   }
 
-  function settleInvoice(invoice: Invoice, installment?: InvoiceInstallment) {
-    if (!companies.some((company) => company.id === invoice.partnerId)) {
+  function settleInvoice(invoice: Invoice, installment?: InvoiceInstallment, preset?: SettlePreset) {
+    if (
+      !companies.some((company) => company.id === invoice.partnerId) &&
+      !suppliers.some((supplier) => supplier.id === invoice.supplierId)
+    ) {
       setError('Vincule a fatura a um cliente cadastrado antes de baixar.')
       return
     }
@@ -4212,6 +4257,7 @@ function App() {
       .filter((part) => part.invoiceId === invoice.id && part.status !== 'paid')
       .sort((a, b) => a.seq - b.seq)
     setSettlingInstallment(installment ?? open[0] ?? null)
+    setSettlePreset(preset)
     setSettlingInvoice(invoice)
   }
 
@@ -4506,10 +4552,10 @@ function App() {
     else if (target.kind === 'recurring') endpoint = `/api/recurring-invoices/${target.recurring.id}`
     else if (target.kind === 'quote') endpoint = `/api/quotes/${target.quote.id}`
     else if (target.kind === 'product') endpoint = `/api/products/${target.product.id}`
+    else if (target.kind === 'campaign') endpoint = `/api/product-campaigns/${target.campaign.id}`
     else if (target.kind === 'material') endpoint = `/api/materials/${target.material.id}`
     else if (target.kind === 'material-usage') endpoint = `/api/material-usages/${target.usage.id}`
-    else if (target.kind === 'material-lot') endpoint = `/api/material-lots/${target.lot.id}`
-    else endpoint = `/api/production-lots/${target.lot.id}`
+    else endpoint = `/api/material-lots/${target.lot.id}`
     await request(endpoint, {
       method: 'DELETE',
       headers: { 'Content-Type': 'application/json' },
@@ -4521,7 +4567,6 @@ function App() {
     if (target.kind === 'product') setSelectedProductId(null)
     if (target.kind === 'material') setSelectedMaterialId(null)
     if (target.kind === 'material-lot') setSelectedLotId(null)
-    if (target.kind === 'production-lot') setSelectedProductionLotId(null)
     await loadAll()
   }
 
@@ -4605,6 +4650,16 @@ function App() {
         hint: 'O cadastro, o histórico de versões e os cálculos serão removidos. Jobs e orçamentos existentes mantêm os valores já copiados.',
       }
     }
+    if (target.kind === 'campaign')
+      return {
+        title: 'Excluir campanha',
+        confirmLabel: 'Excluir campanha',
+        summary: [
+          { label: 'Campanha', value: target.campaign.name },
+          { label: 'Produtos', value: String(target.campaign.productIds.length) },
+        ],
+        hint: 'Só a campanha é removida. Os produtos continuam no catálogo.',
+      }
     if (target.kind === 'material-usage')
       return {
         title: 'Desfazer uso de insumo',
@@ -4637,26 +4692,15 @@ function App() {
         ],
         hint: 'O material sai do Estoque. Itens usados na ficha técnica de um produto ou em um job não podem ser excluídos.',
       }
-    if (target.kind === 'material-lot')
-      return {
-        title: 'Excluir lote de compra',
-        confirmLabel: 'Excluir lote',
-        summary: [
-          { label: 'Lote', value: target.lot.code },
-          { label: 'Material', value: target.lot.materialName ?? 'Material removido' },
-          { label: 'Restante', value: `${target.lot.remainingQuantity} ${target.lot.unit}` },
-        ],
-        hint: 'A quantidade restante sai do estoque do material. Lotes já consumidos por uma produção não podem ser excluídos.',
-      }
     return {
-      title: 'Excluir lote de produção',
+      title: 'Excluir lote de compra',
       confirmLabel: 'Excluir lote',
       summary: [
         { label: 'Lote', value: target.lot.code },
-        { label: 'Nome', value: target.lot.name },
-        { label: 'Peças', value: String(target.lot.quantityPieces) },
+        { label: 'Material', value: target.lot.materialName ?? 'Material removido' },
+        { label: 'Restante', value: `${target.lot.remainingQuantity} ${target.lot.unit}` },
       ],
-      hint: 'O lote e os consumos vinculados serão removidos. Remova os consumos antes se o lote já usou material.',
+      hint: 'A quantidade restante sai do estoque do material. Lotes já consumidos por uma produção não podem ser excluídos.',
     }
   }
 
@@ -4767,17 +4811,51 @@ function App() {
   const overduePayables = openPayables.filter(
     (payable) => payable.dueDate != null && payable.dueDate < startOfToday(),
   )
+  const openBills: OpenBill[] = [
+    ...openInvoices.map((invoice) => {
+      const part = invoiceInstallments
+        .filter((item) => item.invoiceId === invoice.id && item.status !== 'paid')
+        .sort((a, b) => a.seq - b.seq)[0]
+      return {
+        id: invoice.id,
+        type: 'in' as const,
+        title:
+          (invoice.description ?? `Fatura ${invoice.number}`) +
+          (part ? (part.isDownPayment ? ' (entrada)' : ` (parcela ${part.seq})`) : ''),
+        partyName: clientName(invoice),
+        amount: part
+          ? Math.max(0, part.amount - receivedOfInstallment(part.id))
+          : Math.max(0, invoice.total - receivedOf(invoice.id)),
+        dueDate: part?.dueDate ?? invoice.dueDate,
+        settle: (preset?: SettlePreset) => settleInvoice(invoice, undefined, preset),
+      }
+    }),
+    ...openPayables.map((payable) => ({
+      id: payable.id,
+      type: 'out' as const,
+      title: payable.description,
+      partyName: payable.supplierName ?? 'Sem fornecedor',
+      amount: payable.amount,
+      dueDate: payable.dueDate,
+      settle: (preset?: SettlePreset) => openPayment(payable, preset),
+    })),
+  ].sort((a, b) => (a.dueDate ?? Infinity) - (b.dueDate ?? Infinity))
   const activePayable =
     payables.find((payable) => payable.id === selectedPayableId) ?? payables[0] ?? null
   const activePayableLot = activePayable?.materialLotId
     ? materialLots.find((lot) => lot.id === activePayable.materialLotId) ?? null
     : null
-  const activeProductionLot =
-    productionLots.find((lot) => lot.id === selectedProductionLotId) ?? productionLots[0] ?? null
-  const activeProductionLotConsumption = activeProductionLot
-    ? productionLotMaterials.filter((row) => row.productionLotId === activeProductionLot.id)
-    : []
-  const activeProduct = products.find((product) => product.id === selectedProductId) ?? products[0] ?? null
+  // A campanha filtrada pode ter sido excluída: volta a mostrar todos.
+  const shownCampaign =
+    campaignFilter === 'none' && campaigns?.length
+      ? 'none'
+      : campaigns?.some((campaign) => campaign.id === campaignFilter)
+        ? campaignFilter
+        : 'all'
+  const listedProducts = productsInCampaign(products, campaigns ?? [], shownCampaign)
+  const filteredCampaign = campaigns?.find((campaign) => campaign.id === shownCampaign) ?? null
+  const activeProduct =
+    products.find((product) => product.id === selectedProductId) ?? listedProducts[0] ?? null
   const activeProductComponents = activeProduct
     ? productComponents.filter((component) => component.productId === activeProduct.id)
     : []
@@ -4826,13 +4904,13 @@ function App() {
       </div>
     )
 
-  // Cada aba do Financeiro cria o que ela mostra; lançamento exige um caixa.
+  // Cada aba do Financeiro cria o que ela mostra.
   const financeAction: { key: CreateKey; label: string } =
     financeView === 'cobrancas'
-      ? { key: 'invoices', label: 'Nova fatura' }
+      ? { key: 'invoices', label: 'Nova conta a receber' }
       : financeView === 'apagar'
         ? { key: 'payable', label: 'Nova conta a pagar' }
-        : financeView === 'contas' || !cashAccounts.length
+        : financeView === 'contas'
           ? { key: 'cash-account', label: 'Novo caixa' }
           : { key: 'movement', label: 'Novo lançamento' }
   const actionKey: CreateKey | null =
@@ -5019,16 +5097,8 @@ function App() {
                 className={financeView === 'fluxo' ? 'active' : undefined}
                 onClick={() => setFinanceView('fluxo')}
               >
-                Fluxo de caixa
+                Caixa
                 <em>{cashMovements.length}</em>
-              </button>
-              <button
-                role="tab"
-                aria-selected={financeView === 'extrato'}
-                className={financeView === 'extrato' ? 'active' : undefined}
-                onClick={() => setFinanceView('extrato')}
-              >
-                Importar extrato
               </button>
               <button
                 role="tab"
@@ -5036,8 +5106,8 @@ function App() {
                 className={financeView === 'cobrancas' ? 'active' : undefined}
                 onClick={() => setFinanceView('cobrancas')}
               >
-                Cobranças (faturas)
-                <em>{invoices.length}</em>
+                A receber
+                <em>{openInvoices.length}</em>
               </button>
               <button
                 role="tab"
@@ -5050,6 +5120,14 @@ function App() {
               </button>
               <button
                 role="tab"
+                aria-selected={financeView === 'extrato'}
+                className={financeView === 'extrato' ? 'active' : undefined}
+                onClick={() => setFinanceView('extrato')}
+              >
+                Conciliação
+              </button>
+              <button
+                role="tab"
                 aria-selected={financeView === 'contas'}
                 className={financeView === 'contas' ? 'active' : undefined}
                 onClick={() => setFinanceView('contas')}
@@ -5059,7 +5137,7 @@ function App() {
               </button>
             </div>
 
-            {/* ==================== IMPORTAR EXTRATO BANCÁRIO ==================== */}
+            {/* ==================== CONCILIAÇÃO COM O EXTRATO ==================== */}
             {financeView === 'extrato' && (
               <BankImportView
                 cashAccounts={cashAccounts}
@@ -5072,8 +5150,9 @@ function App() {
                       .filter((category): category is string => Boolean(category)),
                   ),
                 ).sort((a, b) => a.localeCompare(b, 'pt-BR'))}
-                onImported={loadAll}
-                onPartiesChanged={loadAll}
+                movements={cashMovements}
+                openBills={openBills}
+                onChanged={loadAll}
                 onNotice={setNotice}
               />
             )}
@@ -5117,13 +5196,18 @@ function App() {
                   <Stat
                     label="A receber"
                     value={brl(openBalance(openInvoices))}
-                    note={`${openInvoices.length} fatura(s) em aberto`}
+                    note={
+                      overdueInvoices.length
+                        ? `${overdueInvoices.length} conta(s) em atraso`
+                        : `${openInvoices.length} conta(s) em aberto`
+                    }
+                    tone={overdueInvoices.length ? 'neg' : 'pos'}
                     icon="coins"
                   />
                   <Stat
-                    label="Vencidas"
-                    value={brl(openBalance(overdueInvoices))}
-                    note={`${overdueInvoices.length} fatura(s) atrasada(s)`}
+                    label="A pagar"
+                    value={brl(openPayables.reduce((sum, payable) => sum + payable.amount, 0))}
+                    note={`${openPayables.length} conta(s) em aberto`}
                     tone="neg"
                     icon="warn"
                   />
@@ -5152,10 +5236,11 @@ function App() {
                     aria-label="Tipo de movimento"
                   >
                     <option value="all">Todos os movimentos</option>
-                    <option value="in">Entradas</option>
-                    <option value="out">Saídas</option>
-                    <option value="invoice">Baixas de fatura</option>
-                    <option value="movement">Lançamentos diretos</option>
+                    <option value="invoice">Baixas de contas a receber</option>
+                    <option value="payable">Baixas de contas a pagar</option>
+                    <option value="movement">Antigos, sem conta vinculada</option>
+                    <option value="reconciled">Conciliados com o extrato</option>
+                    <option value="unreconciled">Não conciliados</option>
                   </select>
                   <select
                     className="filter-pill"
@@ -5193,6 +5278,45 @@ function App() {
                     />
                   </label>
                 </div>
+
+                {openBills.length > 0 && (
+                  <section className="settle-card open-bills" aria-label="Contas aguardando baixa">
+                    <div className="settle-head">
+                      <div>
+                        <h3>Aguardando baixa</h3>
+                        <p>Contas em aberto. Só entram no saldo do caixa depois da baixa.</p>
+                      </div>
+                      <div className="open-bills-links">
+                        <button className="tiny-btn" onClick={() => setFinanceView('cobrancas')}>
+                          A receber ({openInvoices.length})
+                        </button>
+                        <button className="tiny-btn" onClick={() => setFinanceView('apagar')}>
+                          A pagar ({openPayables.length})
+                        </button>
+                      </div>
+                    </div>
+                    <ul>
+                      {openBills.slice(0, 5).map((bill) => (
+                        <li key={bill.id}>
+                          <span className={`pill ${bill.type === 'in' ? 'paid' : 'overdue'}`}>
+                            {bill.type === 'in' ? 'A receber' : 'A pagar'}
+                          </span>
+                          <span className="open-bills-main">
+                            <strong>{bill.title}</strong>
+                            <small>
+                              {bill.partyName}
+                              {bill.dueDate ? ` · vence ${dateLabel(bill.dueDate)}` : ' · sem vencimento'}
+                            </small>
+                          </span>
+                          <strong>{brl(bill.amount)}</strong>
+                          <button className="ghost" disabled={busy} onClick={() => bill.settle()}>
+                            Baixar
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                )}
 
                 <div className="tabs-row">
                   <div className="segmented" role="tablist" aria-label="Tipo de lançamento">
@@ -5325,8 +5449,8 @@ function App() {
                         </div>
                         {bulkBlocked > 0 && (
                           <p className="calc-hint">
-                            {bulkBlocked} lançamento(s) da seleção não entram na exclusão: baixas de fatura usam o estorno da baixa
-                            e pagamentos de conta a pagar usam o estorno na aba A pagar.
+                            {bulkBlocked} lançamento(s) da seleção não entram na exclusão: baixas usam o estorno e
+                            conciliados precisam ser soltos do extrato antes.
                           </p>
                         )}
                         <div className="detail-foot">
@@ -5367,9 +5491,7 @@ function App() {
                         <div className="detail-head">
                           <div>
                             <small className="kicker">
-                              {activeFinanceRow.kind === 'invoice'
-                                ? 'Baixa de fatura'
-                                : 'Lançamento de caixa'}
+                              {FINANCE_KIND[activeFinanceRow.kind]}
                             </small>
                             <h3>{activeFinanceRow.title}</h3>
                             <span className="chip-light">
@@ -5440,11 +5562,9 @@ function App() {
                           </div>
                           <div className="tile">
                             <span>
-                              <small>Tipo</small>
+                              <small>Extrato do banco</small>
                               <strong>
-                                {activeFinanceRow.kind === 'invoice'
-                                  ? 'Baixa de fatura'
-                                  : 'Lançamento direto'}
+                                {activeFinanceRow.movement?.bankLineId ? 'Conciliado' : 'Não conciliado'}
                               </strong>
                             </span>
                           </div>
@@ -5462,7 +5582,27 @@ function App() {
                             </span>
                           </div>
                           <div className="foot-actions">
-                            {activeFinanceRow.kind === 'invoice' &&
+                            {activeFinanceRow.movement?.bankLineId && (
+                              <button className="ghost" onClick={() => setFinanceView('extrato')}>
+                                Ver na conciliação
+                              </button>
+                            )}
+                            {!activeFinanceRow.movement?.bankLineId && activeFinanceRow.payableId && (
+                              <button
+                                className="pay-btn"
+                                disabled={busy}
+                                onClick={() => {
+                                  const payable = payables.find(
+                                    (item) => item.id === activeFinanceRow.payableId,
+                                  )
+                                  if (payable) void reversePayable(payable)
+                                }}
+                              >
+                                Estornar baixa
+                              </button>
+                            )}
+                            {!activeFinanceRow.movement?.bankLineId &&
+                              activeFinanceRow.kind === 'invoice' &&
                               activeFinanceRow.settlementId &&
                               activeFinanceRow.invoiceId && (
                                 <button
@@ -5478,7 +5618,10 @@ function App() {
                                   Estornar baixa
                                 </button>
                               )}
-                            {activeFinanceRow.kind === 'movement' && activeFinanceRow.movement && (
+                            {activeFinanceRow.kind === 'movement' &&
+                              activeFinanceRow.movement &&
+                              !activeFinanceRow.movement.bankLineId &&
+                              !payableMovementIds.has(activeFinanceRow.movement.id) && (
                               <button
                                 className="pay-btn"
                                 disabled={busy}
@@ -5500,7 +5643,7 @@ function App() {
                         <h3>{cashAccounts.length ? 'Nenhum movimento' : 'Nenhuma conta cadastrada'}</h3>
                         <p>
                           {cashAccounts.length
-                            ? 'Registre a primeira entrada ou saída e vincule a um cliente ou fornecedor.'
+                            ? 'Crie uma conta a receber ou a pagar e dê baixa quando o dinheiro entrar ou sair.'
                             : 'Crie uma conta para começar a registrar movimentos.'}
                         </p>
                         <button
@@ -5554,7 +5697,7 @@ function App() {
                         <strong>{openInvoices.length}</strong>
                       </span>
                       <button className="tiny-btn" onClick={() => setStatusFilter('unpaid')}>
-                        Ver não pagas
+                        Ver em aberto
                       </button>
                     </div>
                   </Stat>
@@ -5677,9 +5820,9 @@ function App() {
                     aria-label="Status"
                   >
                     <option value="all">Todos os status</option>
-                    <option value="draft">Rascunho</option>
-                    <option value="unpaid">Não pagas</option>
-                    <option value="paid">Pagas</option>
+                    {invoices.some(isDraft) && <option value="draft">Rascunho</option>}
+                    <option value="unpaid">Em aberto</option>
+                    <option value="paid">Recebidas</option>
                   </select>
                   <select
                     className="filter-pill"
@@ -5732,7 +5875,7 @@ function App() {
                 <div className="board">
                   <section className="list-panel" aria-label="Lista de faturas">
                     <div className="list-head">
-                      <h3>Faturas</h3>
+                      <h3>Contas a receber</h3>
                       <span>{filteredInvoices.length}</span>
                     </div>
                     {filteredInvoices.length ? (
@@ -5747,10 +5890,10 @@ function App() {
                               >
                                 <span className="ava">{initials(clientName(invoice))}</span>
                                 <span className="row-main">
-                                  <strong># {invoice.number}</strong>
+                                  <strong>{invoice.description ?? `# ${invoice.number}`}</strong>
                                   <small>
-                                    {status.label}
-                                    {invoice.dueDate ? ` · ${dateLabel(invoice.dueDate)}` : ''}
+                                    {clientName(invoice)}
+                                    {invoice.dueDate ? ` · vence ${dateLabel(invoice.dueDate)}` : ''}
                                   </small>
                                 </span>
                                 <span className={`pill ${status.tone}`}>{status.label}</span>
@@ -5762,7 +5905,7 @@ function App() {
                       </ul>
                     ) : (
                       <div className="list-empty">
-                        <p>Nenhuma fatura encontrada.</p>
+                        <p>Nenhuma conta a receber encontrada.</p>
                         <button className="ghost-light" onClick={() => openCreate('invoices')}>
                           Criar fatura
                         </button>
@@ -6158,16 +6301,21 @@ function App() {
                             )}
                             {activePayable.status === 'open' && (
                               <button className="pay-btn" onClick={() => openPayment(activePayable)}>
-                                Marcar como pago
+                                Baixar no caixa
                               </button>
                             )}
                             {activePayable.status === 'paid' && (
                               <button
                                 className="ghost"
-                                disabled={busy}
+                                disabled={busy || activePayable.reconciled}
+                                title={
+                                  activePayable.reconciled
+                                    ? 'Conciliado com o extrato. Desfaça em Conciliação antes.'
+                                    : undefined
+                                }
                                 onClick={() => void reversePayable(activePayable)}
                               >
-                                Estornar pagamento
+                                Estornar baixa
                               </button>
                             )}
                           </div>
@@ -6400,7 +6548,21 @@ function App() {
                               </span>
                             </div>
                             <div className="foot-actions">
-                              {activeMovementSettlement ? (
+                              {activeMovement.bankLineId ? (
+                                <button className="ghost" onClick={() => setFinanceView('extrato')}>
+                                  Conciliado: ver na conciliação
+                                </button>
+                              ) : activeMovementPayable ? (
+                                <button
+                                  className="pay-btn"
+                                  disabled={busy || activeMovementPayable.cashMovementId !== activeMovement.id}
+                                  onClick={() => void reversePayable(activeMovementPayable)}
+                                >
+                                  {activeMovementPayable.cashMovementId === activeMovement.id
+                                    ? 'Estornar baixa'
+                                    : 'Estorno de compra'}
+                                </button>
+                              ) : activeMovementSettlement ? (
                                 <button
                                   className="pay-btn"
                                   disabled={busy}
@@ -7507,8 +7669,6 @@ function App() {
               <PricingWorkspace
                 key={calculatorSeed?.token ?? 0}
                 materials={materials}
-                productionLots={productionLots}
-                consumption={productionLotMaterials}
                 product={calculatorProduct}
                 initialInputs={calculatorSeed?.inputs}
                 onSave={saveCalculatorProduct}
@@ -7544,9 +7704,36 @@ function App() {
                       <span>{products.length}</span>
                     </div>
                   </div>
-                  {products.length ? (
+                  {campaigns && (
+                    <CampaignBar
+                      products={products}
+                      campaigns={campaigns}
+                      filter={shownCampaign}
+                      onFilter={filterByCampaign}
+                      onCreate={() => setCampaignEditor({ campaign: null })}
+                      onEdit={(campaign) => setCampaignEditor({ campaign })}
+                      onDelete={(campaign) => setPendingDelete({ kind: 'campaign', campaign })}
+                    />
+                  )}
+                  {products.length > 0 && !listedProducts.length ? (
+                    <div className="list-empty">
+                      <p>
+                        {filteredCampaign
+                          ? 'Nenhum produto nesta campanha ainda.'
+                          : 'Todos os produtos já estão em alguma campanha.'}
+                      </p>
+                      {filteredCampaign && (
+                        <button
+                          className="ghost-light"
+                          onClick={() => setCampaignEditor({ campaign: filteredCampaign })}
+                        >
+                          Escolher produtos
+                        </button>
+                      )}
+                    </div>
+                  ) : products.length ? (
                     <ul className="rows">
-                      {products.map((product) => (
+                      {listedProducts.map((product) => (
                         <li key={product.id}>
                           <button
                             className={`row ${activeProduct?.id === product.id ? 'selected' : ''}`}
@@ -7596,10 +7783,6 @@ function App() {
                       versions={productVersions}
                       checklist={productChecklist}
                       components={activeProductComponents}
-                      productionLotName={
-                        productionLots.find((lot) => lot.id === activeProduct?.productionLotId)?.name ??
-                        'Sem lote vinculado'
-                      }
                       onActivate={activateProductVersion}
                       onLoad={loadVersionIntoCalculator}
                       onEdit={editProduct}
@@ -7612,11 +7795,28 @@ function App() {
                       onDeleteChecklist={deleteProductChecklist}
                       onRefreshKit={(product, items) => setKitRefresh({ product, items })}
                       onOpenProduct={setSelectedProductId}
+                      campaigns={
+                        campaigns && (
+                          <ProductCampaigns
+                            product={activeProduct}
+                            campaigns={campaigns}
+                            disabled={busy}
+                            onChange={(product, ids) => void setProductCampaigns(product, ids)}
+                            onCreate={() => setCampaignEditor({ campaign: null })}
+                          />
+                        )
+                      }
                     />
                   ) : (
                     <div className="empty-detail">
                       <h3>Nenhum produto</h3>
-                      <p>Use a calculadora para precificar e cadastrar o primeiro produto.</p>
+                      <p>
+                        {!products.length
+                          ? 'Use a calculadora para precificar e cadastrar o primeiro produto.'
+                          : filteredCampaign?.current
+                            ? 'Cadastre um produto na calculadora: ele já entra nesta campanha.'
+                            : 'Escolha outra campanha na lista ou cadastre um produto na calculadora.'}
+                      </p>
                       <button
                         className="pay-btn"
                         onClick={() => {
@@ -8057,11 +8257,11 @@ function App() {
                             <span>
                               <small>Consumido em</small>
                               <strong>
-                                {productionLotMaterials.filter((row) => row.materialLotId === activeLot.id)
-                                  .length +
+                                {
                                   jobComponentConsumptions.filter(
                                     (row) => row.materialLotId === activeLot.id,
-                                  ).length}{' '}
+                                  ).length
+                                }{' '}
                                 registro(s)
                               </strong>
                             </span>
@@ -8133,243 +8333,6 @@ function App() {
                         <h3>Nenhum lote de compra</h3>
                         <p>Registre a compra de filamento para saber o custo real por unidade.</p>
                         <button className="pay-btn" onClick={() => openCreate('material-lot')}>
-                          Novo lote
-                        </button>
-                      </div>
-                    )}
-                  </section>
-                </div>
-              </>
-            )}
-
-            {inventoryView === 'lots' && (
-              <>
-                <div className="stats">
-                  <Stat label="Lotes de produção" value={String(productionLots.length)} note="cadastrados" icon="printer" art />
-                  <Stat
-                    label="Peças planejadas"
-                    value={String(productionLots.reduce((sum, lot) => sum + lot.quantityPieces, 0))}
-                    note="em todos os lotes"
-                    icon="cube"
-                  />
-                  <Stat
-                    label="Material consumido"
-                    value={brl(productionLotMaterials.reduce((sum, row) => sum + row.total, 0))}
-                    note="custo real dos lotes de compra"
-                    icon="coins"
-                  />
-                  <Stat
-                    label="Custo médio por peça"
-                    value={brl(
-                      (() => {
-                        const linked = productionLots.filter((lot) =>
-                          productionLotMaterials.some((row) => row.productionLotId === lot.id),
-                        )
-                        const pieces = linked.reduce((sum, lot) => sum + lot.quantityPieces, 0)
-                        return pieces > 0
-                          ? productionLotMaterials.reduce((sum, row) => sum + row.total, 0) / pieces
-                          : 0
-                      })(),
-                    )}
-                    note="material por peça"
-                    icon="check"
-                  />
-                </div>
-                <div className="board">
-                  <section className="list-panel" aria-label="Lotes de produção">
-                    <div className="list-head">
-                      <h3>Lotes de produção</h3>
-                      <span>{productionLots.length}</span>
-                    </div>
-                    {productionLots.length ? (
-                      <ul className="rows">
-                        {productionLots.map((lot) => {
-                          const consumed = productionLotMaterials
-                            .filter((row) => row.productionLotId === lot.id)
-                            .reduce((sum, row) => sum + row.total, 0)
-                          const perPiece = lot.quantityPieces > 0 ? consumed / lot.quantityPieces : 0
-                          const status =
-                            lot.status === 'done'
-                              ? { label: 'Concluído', tone: 'paid' }
-                              : lot.status === 'printing'
-                                ? { label: 'Imprimindo', tone: 'unpaid' }
-                                : { label: 'Planejado', tone: 'draft' }
-                          return (
-                            <li key={lot.id}>
-                              <button
-                                className={`row ${activeProductionLot?.id === lot.id ? 'selected' : ''}`}
-                                onClick={() => setSelectedProductionLotId(lot.id)}
-                              >
-                                <span className="ava">{initials(lot.code)}</span>
-                                <span className="row-main">
-                                  <strong>{lot.name}</strong>
-                                  <small>
-                                    {lot.code} · {lot.quantityPieces} peça(s) · {brl(perPiece)}/peça
-                                  </small>
-                                </span>
-                                <span className={`pill ${status.tone}`}>{status.label}</span>
-                                <span className="amount">{brl(consumed)}</span>
-                              </button>
-                            </li>
-                          )
-                        })}
-                      </ul>
-                    ) : (
-                      <div className="list-empty">
-                        <p>Nenhum lote de produção.</p>
-                        <button className="ghost-light" onClick={() => openCreate('production-lot')}>
-                          Novo lote
-                        </button>
-                      </div>
-                    )}
-                  </section>
-                  <section className="detail" aria-label="Detalhes do lote de produção">
-                    {activeProductionLot ? (
-                      <>
-                        <div className="detail-head">
-                          <div>
-                            <small className="kicker">Lote de produção</small>
-                            <h3>{activeProductionLot.name}</h3>
-                            <span className="chip-light">
-                              {activeProductionLot.code} ·{' '}
-                              {activeProductionLot.status === 'done'
-                                ? 'Concluído'
-                                : activeProductionLot.status === 'printing'
-                                  ? 'Imprimindo'
-                                  : 'Planejado'}
-                            </span>
-                          </div>
-                          <div className="parties">
-                            <div className="party">
-                              <small>Peças / peso</small>
-                              <div className="party-row">
-                                <span className="party-logo">{activeProductionLot.quantityPieces}</span>
-                                <strong>{activeProductionLot.pieceWeightG} g por peça</strong>
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-                        <div className="tiles">
-                          {activeProductionLotConsumption.map((row) => {
-                            const lot = materialLots.find((item) => item.id === row.materialLotId)
-                            return (
-                              <div className="tile" key={row.id}>
-                                <span>
-                                  <small>{lot?.code ?? 'Lote removido'}</small>
-                                  <strong>
-                                    {row.quantity} × {brl(row.unitCost)} = {brl(row.total)}
-                                  </strong>
-                                </span>
-                                <button
-                                  className="calc-item-remove"
-                                  aria-label="Remover consumo"
-                                  onClick={() => void deleteConsumption(row)}
-                                >
-                                  ×
-                                </button>
-                              </div>
-                            )
-                          })}
-                          {!activeProductionLotConsumption.length && (
-                            <div className="tile muted">
-                              <span>
-                                <small>Material</small>
-                                <strong>Nenhum lote consumido</strong>
-                              </span>
-                            </div>
-                          )}
-                        </div>
-                        <div className="tile-form consumption-form">
-                          <select
-                            value={consumptionLotId}
-                            onChange={(event) => setConsumptionLotId(event.target.value)}
-                            aria-label="Lote de compra"
-                          >
-                            <option value="">Lote de compra…</option>
-                            {materialLots.filter((lot) => lot.status === 'received').map((lot) => (
-                              <option key={lot.id} value={lot.id}>
-                                {lot.code} · {lot.remainingQuantity} {lot.unit}
-                              </option>
-                            ))}
-                          </select>
-                          <input
-                            value={consumptionQty}
-                            inputMode="decimal"
-                            onChange={(event) => setConsumptionQty(event.target.value)}
-                            placeholder={`Quantidade (${lotUnitOf(materialLots, consumptionLotId)})`}
-                            aria-label="Quantidade consumida"
-                          />
-                          <button
-                            type="button"
-                            className="round-btn"
-                            disabled={busy}
-                            onClick={() => void consumeMaterialLot(activeProductionLot)}
-                          >
-                            <Icon name="check" size={14} />
-                          </button>
-                        </div>
-                        <div className="detail-foot">
-                          <div className="foot-values">
-                            <span>
-                              <small>Custo do material</small>
-                              <strong>
-                                {brl(activeProductionLotConsumption.reduce((sum, row) => sum + row.total, 0))}
-                              </strong>
-                            </span>
-                            <span>
-                              <small>Custo por peça</small>
-                              <strong>
-                                {brl(
-                                  activeProductionLot.quantityPieces > 0
-                                    ? activeProductionLotConsumption.reduce((sum, row) => sum + row.total, 0) /
-                                        activeProductionLot.quantityPieces
-                                    : 0,
-                                )}
-                              </strong>
-                            </span>
-                          </div>
-                          <div className="foot-actions">
-                            <button className="tiny-btn" onClick={() => {
-                              setCalculatorSeed({
-                                token: Date.now(),
-                                productId: null,
-                                inputs: {
-                                  ...DEFAULT_PRICING_INPUTS,
-                                  productionLotId: activeProductionLot.id,
-                                  pieces: activeProductionLot.quantityPieces,
-                                  weightG: activeProductionLot.pieceWeightG,
-                                  materialPerPiece:
-                                    activeProductionLot.quantityPieces > 0
-                                      ? activeProductionLotConsumption.reduce((sum, row) => sum + row.total, 0) /
-                                        activeProductionLot.quantityPieces
-                                      : 0,
-                                },
-                              })
-                              setProductionView('calculator')
-                              setModule('production')
-                            }}>
-                              Calcular preço
-                            </button>
-                            <button className="pay-btn" onClick={() => openCreate('production-lot')}>
-                              Novo lote
-                            </button>
-                            <button
-                              className="round-btn"
-                              title="Excluir lote"
-                              onClick={() =>
-                                setPendingDelete({ kind: 'production-lot', lot: activeProductionLot })
-                              }
-                            >
-                              <Icon name="trash" size={14} />
-                            </button>
-                          </div>
-                        </div>
-                      </>
-                    ) : (
-                      <div className="empty-detail">
-                        <h3>Nenhum lote de produção</h3>
-                        <p>Crie um lote, aponte os lotes de compra consumidos e precifique as peças.</p>
-                        <button className="pay-btn" onClick={() => openCreate('production-lot')}>
                           Novo lote
                         </button>
                       </div>
@@ -9023,10 +8986,21 @@ function App() {
         )}
       </main>
 
+      {campaignEditor && campaigns && (
+        <CampaignModal
+          campaign={campaignEditor.campaign}
+          campaigns={campaigns}
+          products={products}
+          onClose={() => setCampaignEditor(null)}
+          onSave={(payload) => saveCampaign(campaignEditor.campaign, payload)}
+        />
+      )}
+
       {kitEditor && (
         <KitEditorModal
           product={kitEditor.product}
           products={products}
+          stock={materials.filter((material) => material.category === 'aggregate')}
           onClose={() => setKitEditor(null)}
           onSave={(payload) => saveKit(kitEditor.product, payload)}
         />
@@ -9154,6 +9128,7 @@ function App() {
       {payingPayable && (
         <PayPayableModal
           payable={payingPayable}
+          preset={settlePreset}
           accounts={cashAccounts.filter((account) => account.active)}
           onClose={() => setPayingPayable(null)}
           onConfirm={(accountId, date) => payPayable(payingPayable, accountId, date)}
@@ -9163,6 +9138,7 @@ function App() {
       {settlingInvoice && (
         <SettleModal
           invoice={settlingInvoice}
+          preset={settlePreset}
           clientName={clientName(settlingInvoice)}
           accounts={displayedAccounts}
           installment={settlingInstallment}

@@ -139,16 +139,12 @@ def test_cancel_pending_order_cancels_payable(client, setup):
     assert balance(client, setup["account"]["id"]) == 1000
 
 
-def test_ordered_lot_cannot_be_consumed(client, setup):
-    lot = order(client, setup).json()["material_lot"]
-    production = client.post(
-        "/api/production-lots", json={"code": "P1", "name": "Teste", "quantity_pieces": 1}
-    ).json()["production_lot"]
-    response = client.post(
-        f"/api/production-lots/{production['id']}/materials",
-        json={"material_lot_id": lot["id"], "quantity": 10},
-    )
-    assert response.status_code == 409
+def test_production_lots_were_removed(client):
+    """O conceito de lote de produção saiu do ERP (26/12/2026)."""
+    from app.main import app
+
+    paths = [getattr(route, "path", "") for route in app.routes]
+    assert not [path for path in paths if "production-lot" in path]
 
 
 def test_received_purchase_keeps_old_behaviour(client, setup):

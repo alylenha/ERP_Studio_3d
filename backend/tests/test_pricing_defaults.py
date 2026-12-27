@@ -113,3 +113,15 @@ def test_delete_restores_factory(client):
     client.put(URL, json={"defaults": {"laborRate": 60}})
     assert client.delete(URL).status_code == 200
     assert client.get(URL).json()["defaults"] is None
+
+
+def test_packaging_group_survives_round_trip(client):
+    items = [
+        {"name": "Verniz", "quantity": 1, "unitCost": 2},
+        {"name": "Caixa", "quantity": 1, "unitCost": 0.8, "group": "packaging"},
+        {"name": "Lixa", "quantity": 1, "unitCost": 0.1, "group": "outro"},
+    ]
+    saved = client.put(URL, json={"defaults": {"finishing": items}})
+    assert saved.status_code == 200, saved.text
+    stored = client.get(URL).json()["defaults"]["finishing"]
+    assert [item.get("group") for item in stored] == [None, "packaging", None]

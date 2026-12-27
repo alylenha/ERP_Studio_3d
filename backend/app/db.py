@@ -237,6 +237,28 @@ MIGRATIONS = [
         "ALTER TABLE cash_movements ADD COLUMN import_batch_id TEXT",
         [],
     ),
+    (
+        # Conciliação: linha do extrato que confirma este lançamento. Antes, a
+        # importação criava o lançamento direto; esses ficam conciliados com a
+        # própria linha de origem.
+        "cash_movements",
+        "bank_line_id",
+        "ALTER TABLE cash_movements ADD COLUMN bank_line_id TEXT",
+        [
+            "INSERT OR IGNORE INTO bank_statement_lines (id, owner_sub, cash_account_id, "
+            "bank_import_id, import_key, date, amount, description, category, created_at) "
+            "SELECT 'line-' || id, owner_sub, cash_account_id, import_batch_id, import_key, date, "
+            "CASE WHEN type = 'out' THEN -amount ELSE amount END, description, category, created_at "
+            "FROM cash_movements WHERE import_key IS NOT NULL",
+            "UPDATE cash_movements SET bank_line_id = 'line-' || id WHERE import_key IS NOT NULL",
+        ],
+    ),
+    # Conta a receber avulsa: pode vir de fornecedor (reembolso, rendimento) e
+    # leva descrição e categoria próprias. Conta a pagar também pode ser a cliente.
+    ("invoices", "supplier_id", "ALTER TABLE invoices ADD COLUMN supplier_id TEXT", []),
+    ("invoices", "description", "ALTER TABLE invoices ADD COLUMN description TEXT", []),
+    ("invoices", "category", "ALTER TABLE invoices ADD COLUMN category TEXT", []),
+    ("payables", "company_id", "ALTER TABLE payables ADD COLUMN company_id TEXT", []),
     # Baixa de fatura parcelada: qual parcela a baixa quitou.
     (
         "invoice_settlements",
@@ -440,6 +462,15 @@ def _ensure_schema(conn: sqlite3.Connection, key: str) -> None:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS cash_movements_import_batch "
             "ON cash_movements(owner_sub, import_batch_id)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS cash_movements_bank_line "
+            "ON cash_movements(owner_sub, bank_line_id)"
+        )
+        # Orçamento faturado é conta a receber em aberto, não rascunho.
+        conn.execute(
+            "UPDATE invoices SET status = 'unpaid' WHERE LOWER(status) IN ('draft', 'rascunho') "
+            "AND id IN (SELECT converted_invoice_id FROM quotes WHERE converted_invoice_id IS NOT NULL)"
         )
         # Orçamentos antigos criados a partir de prospecção entram em "Em contato".
         conn.execute("UPDATE quotes SET crm_stage = 'contact' WHERE crm_stage = 'prospecting'")

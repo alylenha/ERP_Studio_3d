@@ -1,4 +1,8 @@
-"""Caixas e lançamentos: CRUD, exportação e importação de CSV."""
+"""Caixas e lançamentos: CRUD, exportação e importação de CSV.
+
+Nenhum lançamento nasce solto: ele é a baixa de uma conta a receber (invoices)
+ou de uma conta a pagar (payables). Ver ..entries.
+"""
 
 from __future__ import annotations
 
@@ -15,6 +19,8 @@ from fastapi.responses import JSONResponse
 
 from ..auth import current_user
 from ..db import db_dep
+from ..entries import create_entry, create_settled, settle_entry
+from ..reconcile import LOCKED_MESSAGE, is_reconciled, reconciled_count
 from ._common import finite_float, json_body
 from .payables import movement_locked_by_payable
 
@@ -42,7 +48,7 @@ def map_account(row: sqlite3.Row) -> dict:
     }
 
 
-def map_movement(row: sqlite3.Row | dict) -> dict:
+def map_movement(row: sqlite3.Row) -> dict:
     return {
         "id": row["id"],
         "cashAccountId": row["cash_account_id"],
@@ -53,6 +59,7 @@ def map_movement(row: sqlite3.Row | dict) -> dict:
         "partyType": "supplier" if row["party_type"] == "supplier" else "customer",
         "partyId": row["party_id"],
         "date": row["date"],
+        "bankLineId": row["bank_line_id"],
         "createdAt": row["created_at"],
         "updatedAt": row["updated_at"],
     }
@@ -217,7 +224,7 @@ def delete_account(
 
 MOVEMENT_COLUMNS = (
     "id, cash_account_id, type, amount, description, category, "
-    "party_type, party_id, date, created_at, updated_at"
+    "party_type, party_id, date, bank_line_id, created_at, updated_at"
 )
 
 
@@ -238,7 +245,7 @@ def list_movements(
 
 
 def _validate_movement(
-    body: Any, conn: sqlite3.Connection, user: dict
+    body: Any, conn: sqlite3.Connection, user: dict, *, needs_account: bool = True
 ) -> tuple[dict | None, JSONResponse | None]:
     if not isinstance(body, dict):
         return None, _error("Dados inválidos.")
@@ -256,9 +263,9 @@ def _validate_movement(
     if not description:
         return None, _error("Informe uma descrição.")
     account_id = body.get("cash_account_id")
-    if not account_id:
+    if not account_id and needs_account:
         return None, _error("Selecione um caixa.")
-    if not _account_exists(conn, account_id, user["sub"]):
+    if account_id and not _account_exists(conn, account_id, user["sub"]):
         return None, _error("Caixa não encontrado.")
     party_type = body.get("party_type")
     if party_type not in ("customer", "supplier"):
@@ -287,30 +294,75 @@ async def create_movement(
     data, problem = _validate_movement(await json_body(request), conn, user)
     if problem:
         return problem
-    now = _now()
-    movement_id = str(uuid.uuid4())
-    row = {**data, "id": movement_id, "created_at": now, "updated_at": now}
-    conn.execute(
-        """INSERT INTO cash_movements
-           (id, owner_sub, cash_account_id, type, amount, description, category,
-            party_type, party_id, date, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-        (
-            movement_id,
-            user["sub"],
-            data["cash_account_id"],
-            data["type"],
-            data["amount"],
-            data["description"],
-            data["category"],
-            data["party_type"],
-            data["party_id"],
-            data["date"],
-            now,
-            now,
-        ),
+    movement_id = create_settled(
+        conn,
+        user["sub"],
+        type=data["type"],
+        amount=data["amount"],
+        description=data["description"],
+        category=data["category"],
+        party_type=data["party_type"],
+        party_id=data["party_id"],
+        account_id=data["cash_account_id"],
+        date=data["date"],
     )
+    if isinstance(movement_id, JSONResponse):
+        conn.rollback()
+        return movement_id
+    row = conn.execute(
+        f"SELECT {MOVEMENT_COLUMNS} FROM cash_movements WHERE id = ? AND owner_sub = ?",
+        (movement_id, user["sub"]),
+    ).fetchone()
     return JSONResponse({"cash_movement": map_movement(row)}, status_code=201)
+
+
+@router.post("/api/finance-entries")
+async def create_finance_entry(
+    request: Request,
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
+    user: dict = Depends(current_user),
+):
+    """Novo lançamento: cria a conta a receber ("in") ou a pagar ("out").
+
+    Sem `cash_account_id` a conta fica em aberto; com ele, já é baixada na data
+    informada em `date`.
+    """
+    body: Any = await json_body(request)
+    data, problem = _validate_movement(body, conn, user, needs_account=False)
+    if problem:
+        return problem
+    due = body.get("due_date")
+    account_id = data["cash_account_id"]
+    due_date = int(due) if isinstance(due, (int, float)) and not isinstance(due, bool) else None
+    entry_id = create_entry(
+        conn,
+        user["sub"],
+        type=data["type"],
+        amount=data["amount"],
+        description=data["description"],
+        category=data["category"],
+        party_type=data["party_type"],
+        party_id=data["party_id"],
+        due_date=due_date or data["date"],
+        issue_date=data["date"] if account_id else None,
+    )
+    movement_id = None
+    if account_id:
+        movement_id = settle_entry(
+            conn, user["sub"], data["type"], entry_id, account_id, data["date"]
+        )
+        if isinstance(movement_id, JSONResponse):
+            conn.rollback()
+            return movement_id
+    return JSONResponse(
+        {
+            "ok": True,
+            "kind": "receivable" if data["type"] == "in" else "payable",
+            "id": entry_id,
+            "movement_id": movement_id,
+        },
+        status_code=201,
+    )
 
 
 def _linked_change_problem(
@@ -322,6 +374,9 @@ def _linked_change_problem(
     """
     same_type = data["type"] == current["type"]
     same_amount = abs(data["amount"] - float(current["amount"] or 0)) <= 0.005
+    same_account = data["cash_account_id"] == current["cash_account_id"]
+    if current["bank_line_id"] and not (same_type and same_amount and same_account):
+        return _error(LOCKED_MESSAGE, 409)
     same_party = (data["party_type"], data["party_id"]) == (current["party_type"], current["party_id"])
     settlement = conn.execute(
         "SELECT 1 FROM invoice_settlements WHERE cash_movement_id = ? AND owner_sub = ? LIMIT 1",
@@ -355,7 +410,7 @@ async def update_movement(
     if problem:
         return problem
     current = conn.execute(
-        "SELECT type, amount, party_type, party_id FROM cash_movements WHERE id = ? AND owner_sub = ?",
+        "SELECT type, amount, party_type, party_id, cash_account_id, bank_line_id FROM cash_movements WHERE id = ? AND owner_sub = ?",
         (movement_id, user["sub"]),
     ).fetchone()
     if current is None:
@@ -413,6 +468,8 @@ async def delete_movement(
         confirmation = body["confirmation"].strip().lower()
     if confirmation != "apagar":
         return _error('Digite "apagar" para confirmar a exclusão.')
+    if is_reconciled(conn, user["sub"], movement_id):
+        return _error(LOCKED_MESSAGE, 409)
     settlement = conn.execute(
         "SELECT id FROM invoice_settlements WHERE cash_movement_id = ? AND owner_sub = ? LIMIT 1",
         (movement_id, user["sub"]),
@@ -470,6 +527,13 @@ async def bulk_delete_movements(
     }
     if len(found) != len(ids):
         return _error("Algum lançamento selecionado não existe mais. Atualize a tela.", 404)
+    linked = reconciled_count(conn, owner, ids)
+    if linked:
+        return _error(
+            f"{linked} lançamento(s) estão conciliados com o extrato. "
+            "Desfaça a conciliação antes.",
+            409,
+        )
     settled = conn.execute(
         f"SELECT COUNT(DISTINCT cash_movement_id) AS total FROM invoice_settlements "
         f"WHERE owner_sub = ? AND cash_movement_id IN ({marks})",
@@ -736,26 +800,23 @@ async def import_cash_movements(
             errors.append("Nenhum cliente/fornecedor disponível para vincular o lançamento.")
             continue
 
-        conn.execute(
-            """INSERT INTO cash_movements
-               (id, owner_sub, cash_account_id, type, amount, description, category,
-                party_type, party_id, date, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (
-                provided_id or str(uuid.uuid4()),
-                owner,
-                cash_account,
-                movement["type"],
-                amount,
-                description,
-                movement["category"],
-                party_type,
-                party_id,
-                movement["date"] or now,
-                now,
-                now,
-            ),
+        # Histórico já realizado: entra como fatura criada e baixada.
+        result = create_settled(
+            conn,
+            owner,
+            type=movement["type"],
+            amount=amount,
+            description=description,
+            category=movement["category"],
+            party_type=party_type,
+            party_id=party_id,
+            account_id=cash_account,
+            date=movement["date"] or now,
+            movement_id=provided_id or None,
         )
+        if isinstance(result, JSONResponse):
+            conn.rollback()
+            return result
         imported += 1
 
     if not imported and not skipped:

@@ -501,7 +501,104 @@ const generic: BankProfile = {
   },
 }
 
-export const PROFILES: BankProfile[] = [mercadoPago, generic]
+// C6 Bank: CSV com título, agência e período antes do cabeçalho. O saldo é o do
+// fim do dia contábil, repetido em todas as linhas do dia, então a conferência é
+// por dia. Não há identificador: linhas iguais no mesmo dia são numeradas.
+const C6_COLUMNS = {
+  date: 'DATA LANCAMENTO',
+  posted: 'DATA CONTABIL',
+  title: 'TITULO',
+  desc: 'DESCRICAO',
+  credit: 'ENTRADA R',
+  debit: 'SAIDA R',
+  balance: 'SALDO DO DIA R',
+}
+const C6_REQUIRED = Object.values(C6_COLUMNS).filter((name) => name !== C6_COLUMNS.desc)
+
+const c6HeaderRow = (table: Table) =>
+  table.findIndex((row) => {
+    const names = row.map(headerKey)
+    return C6_REQUIRED.every((name) => names.includes(name))
+  })
+
+function splitC6(title: string) {
+  const pix = /^(Pix (?:recebido|enviado)) (?:de|para) (.+)$/i.exec(title)
+  return pix
+    ? { kind: pix[1], counterparty: pix[2] }
+    : { kind: title.split(' ').slice(0, 2).join(' '), counterparty: '' }
+}
+
+const c6: BankProfile = {
+  id: 'c6',
+  label: 'C6 Bank',
+  hint: 'Extrato da conta corrente em CSV, com Data Lançamento, Título, Entrada(R$), Saída(R$) e Saldo do Dia(R$).',
+  detect: (table) => c6HeaderRow(table) >= 0,
+  parse: (table) => {
+    const headerRow = c6HeaderRow(table)
+    if (headerRow < 0) return { profile: 'c6', lines: [], summary: null, checks: [] }
+    const names = table[headerRow].map(headerKey)
+    const cell = (row: Cell[], column: keyof typeof C6_COLUMNS) =>
+      row[names.indexOf(C6_COLUMNS[column])] ?? null
+    const seen = new Map<string, number>()
+    const days = new Map<number, { net: number; balances: Set<number> }>()
+    const lines: StatementLine[] = []
+    for (const row of table.slice(headerRow + 1)) {
+      const date = parseDate(cell(row, 'date'))
+      const credit = Math.abs(parseAmount(cell(row, 'credit')) ?? 0)
+      const debit = Math.abs(parseAmount(cell(row, 'debit')) ?? 0)
+      const value = cents(credit) - cents(debit)
+      if (date === null || value === 0) continue
+      const title = (cellText(cell(row, 'title')) || cellText(cell(row, 'desc'))).replace(/\s+/g, ' ')
+      const description = title || 'Lançamento C6 Bank'
+
+      const posted = parseDate(cell(row, 'posted')) ?? date
+      const dayTotal = days.get(posted) ?? { net: 0, balances: new Set<number>() }
+      dayTotal.net += value
+      const balance = parseAmount(cell(row, 'balance'))
+      if (balance !== null) dayTotal.balances.add(cents(balance))
+      days.set(posted, dayTotal)
+
+      const base = `c6:${isoDay(date)}:${value}:${normalizeName(description).slice(0, 120)}`
+      const occurrence = (seen.get(base) ?? 0) + 1
+      seen.set(base, occurrence)
+      lines.push({
+        key: `${base}:${occurrence}`,
+        date,
+        description,
+        amount: value / 100,
+        reference: null,
+        balance: null,
+        category: '',
+        ...splitC6(description),
+      })
+    }
+
+    // Saldo do dia anterior + movimento do dia = saldo do dia.
+    const ordered = [...days].sort(([a], [b]) => a - b).map(([, item]) => item)
+    if (!ordered.length || ordered.some((item) => item.balances.size === 0))
+      return { profile: 'c6', lines, summary: null, checks: [] }
+    const closing = ordered.map((item) => [...item.balances][0])
+    const ok = ordered.every(
+      (item, index) =>
+        item.balances.size === 1 && (index === 0 || closing[index - 1] + item.net === closing[index]),
+    )
+    const total = (sign: number) =>
+      lines.reduce((sum, line) => sum + (line.amount * sign > 0 ? cents(line.amount) : 0), 0) / 100
+    return {
+      profile: 'c6',
+      lines,
+      summary: {
+        initial: (closing[0] - ordered[0].net) / 100,
+        credits: total(1),
+        debits: total(-1),
+        final: closing[closing.length - 1] / 100,
+      },
+      checks: ordered.length > 1 ? [{ label: 'Saldo confere dia a dia', ok, detail: '' }] : [],
+    }
+  },
+}
+
+export const PROFILES: BankProfile[] = [mercadoPago, c6, generic]
 
 export const detectProfile = (table: Table) =>
   PROFILES.find((profile) => profile.detect(table))?.id ?? null

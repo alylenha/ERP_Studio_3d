@@ -3237,10 +3237,6 @@ select.filter-pill {
   font-weight: 600;
 }
 
-.consumption-form {
-  margin-top: 12px;
-}
-
 @media (max-width: 900px) {
   .calc {
     grid-template-columns: minmax(0, 1fr);

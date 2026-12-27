@@ -103,8 +103,8 @@ CREATE TABLE IF NOT EXISTS cash_movements (
     updated_at INTEGER NOT NULL
   );
 
--- Extratos bancários importados (XLSX/CSV). Os lançamentos vão para
--- cash_movements com import_batch_id = id daqui.
+-- Extratos bancários importados (XLSX/CSV). As linhas ficam em
+-- bank_statement_lines e não mexem no saldo do caixa.
 CREATE TABLE IF NOT EXISTS bank_imports (
     id TEXT PRIMARY KEY,
     owner_sub TEXT NOT NULL,
@@ -123,6 +123,24 @@ CREATE TABLE IF NOT EXISTS bank_imports (
   );
 
 CREATE INDEX IF NOT EXISTS bank_imports_account ON bank_imports(owner_sub, cash_account_id, created_at DESC);
+
+-- Linha do extrato do banco. Conciliada = algum lançamento já baixado no caixa
+-- aponta para ela (cash_movements.bank_line_id).
+CREATE TABLE IF NOT EXISTS bank_statement_lines (
+    id TEXT PRIMARY KEY,
+    owner_sub TEXT NOT NULL,
+    cash_account_id TEXT NOT NULL,
+    bank_import_id TEXT,
+    import_key TEXT NOT NULL,
+    date INTEGER NOT NULL,
+    amount REAL NOT NULL,
+    description TEXT NOT NULL,
+    counterparty TEXT,
+    category TEXT,
+    created_at INTEGER NOT NULL
+  );
+
+CREATE UNIQUE INDEX IF NOT EXISTS bank_statement_lines_key ON bank_statement_lines(owner_sub, cash_account_id, import_key);
 
 CREATE TABLE IF NOT EXISTS invoice_settlements (
     id TEXT PRIMARY KEY,
@@ -475,6 +493,27 @@ CREATE TABLE IF NOT EXISTS product_kit_items (
 CREATE UNIQUE INDEX IF NOT EXISTS product_kit_items_kit ON product_kit_items(owner_sub, kit_id, product_id);
 
 CREATE INDEX IF NOT EXISTS product_kit_items_product ON product_kit_items(owner_sub, product_id);
+
+-- Campanhas para separar os produtos ("Volta às aulas"). is_current = 1 em no
+-- máximo uma: produto cadastrado enquanto ela vale já entra nela.
+CREATE TABLE IF NOT EXISTS product_campaigns (
+    id TEXT PRIMARY KEY,
+    owner_sub TEXT NOT NULL,
+    name TEXT NOT NULL,
+    is_current INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+
+CREATE TABLE IF NOT EXISTS product_campaign_items (
+    owner_sub TEXT NOT NULL,
+    campaign_id TEXT NOT NULL,
+    product_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (owner_sub, campaign_id, product_id)
+  );
+
+CREATE INDEX IF NOT EXISTS product_campaign_items_product ON product_campaign_items(owner_sub, product_id);
 
 CREATE TABLE IF NOT EXISTS product_versions (
     id TEXT PRIMARY KEY,

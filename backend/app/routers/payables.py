@@ -1,4 +1,4 @@
-"""Contas a pagar: compromissos com fornecedores.
+"""Contas a pagar: compromissos com fornecedores (ou devolução a cliente).
 
 Uma conta a pagar não mexe no saldo dos caixas enquanto está em aberto. Ao ser
 paga, gera uma saída em cash_movements (como a baixa de uma fatura gera uma
@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse
 
 from ..auth import current_user
 from ..db import db_dep
+from ..reconcile import LOCKED_MESSAGE, is_reconciled, release_movement
 from ._common import error, json_body, new_id, now_ms, num, text
 
 router = APIRouter()
@@ -25,9 +26,11 @@ PAYABLE_STATUSES = {"open", "paid", "cancelled"}
 PAYABLE_SELECT = (
     "SELECT p.id, p.description, p.amount, p.category, p.supplier_id, p.due_date, p.status, "
     "p.paid_at, p.cash_movement_id, p.refund_movement_id, p.material_lot_id, p.notes, "
-    "p.created_at, p.updated_at, s.name AS supplier_name, m.cash_account_id AS cash_account_id "
+    "p.created_at, p.updated_at, p.company_id, COALESCE(s.name, c.name) AS supplier_name, "
+    "m.cash_account_id AS cash_account_id, m.bank_line_id AS bank_line_id "
     "FROM payables p "
     "LEFT JOIN suppliers s ON s.id = p.supplier_id AND s.owner_sub = p.owner_sub "
+    "LEFT JOIN companies c ON c.id = p.company_id AND c.owner_sub = p.owner_sub "
     "LEFT JOIN cash_movements m ON m.id = p.cash_movement_id AND m.owner_sub = p.owner_sub "
     "WHERE p.owner_sub = ?"
 )
@@ -40,12 +43,14 @@ def map_payable(row: sqlite3.Row) -> dict:
         "amount": row["amount"],
         "category": row["category"],
         "supplierId": row["supplier_id"],
+        "companyId": row["company_id"],
         "supplierName": row["supplier_name"],
         "dueDate": row["due_date"],
         "status": row["status"],
         "paidAt": row["paid_at"],
         "cashMovementId": row["cash_movement_id"],
         "cashAccountId": row["cash_account_id"],
+        "reconciled": row["bank_line_id"] is not None,
         "refundMovementId": row["refund_movement_id"],
         "materialLotId": row["material_lot_id"],
         "notes": row["notes"],
@@ -80,13 +85,14 @@ def create_payable(
     category: str | None = None,
     material_lot_id: str | None = None,
     notes: str | None = None,
+    company_id: str | None = None,
 ) -> str:
     now = now_ms()
     payable_id = new_id()
     conn.execute(
-        "INSERT INTO payables (id, owner_sub, description, amount, category, supplier_id, "
+        "INSERT INTO payables (id, owner_sub, description, amount, category, supplier_id, company_id, "
         "due_date, status, material_lot_id, notes, created_at, updated_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?)",
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?)",
         (
             payable_id,
             owner,
@@ -94,6 +100,7 @@ def create_payable(
             amount,
             category,
             supplier_id,
+            company_id,
             due_date,
             material_lot_id,
             notes,
@@ -105,7 +112,12 @@ def create_payable(
 
 
 def pay_payable(
-    conn: sqlite3.Connection, owner: str, payable_id: str, account_id: str, date: int | None
+    conn: sqlite3.Connection,
+    owner: str,
+    payable_id: str,
+    account_id: str,
+    date: int | None,
+    movement_id: str | None = None,
 ) -> JSONResponse | None:
     """Marca como paga e lança a saída no caixa. Devolve um erro ou None."""
     payable = get_payable(conn, owner, payable_id)
@@ -115,15 +127,17 @@ def pay_payable(
         return error("Só é possível pagar uma conta em aberto.", 409)
     if not _account_ok(conn, owner, account_id):
         return error("Selecione o caixa de onde saiu o pagamento.")
-    if not payable["supplier_id"]:
+    party_type = "supplier" if payable["supplier_id"] else "customer"
+    party_id = payable["supplier_id"] or payable["company_id"]
+    if not party_id:
         return error("Vincule um fornecedor à conta antes de pagar.")
     now = now_ms()
     paid_at = int(date) if date is not None else now
-    movement_id = new_id()
+    movement_id = movement_id or new_id()
     conn.execute(
         "INSERT INTO cash_movements (id, owner_sub, cash_account_id, type, amount, description, "
         "category, party_type, party_id, date, created_at, updated_at) "
-        "VALUES (?, ?, ?, 'out', ?, ?, ?, 'supplier', ?, ?, ?, ?)",
+        "VALUES (?, ?, ?, 'out', ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             movement_id,
             owner,
@@ -131,7 +145,8 @@ def pay_payable(
             payable["amount"],
             payable["description"],
             payable["category"],
-            payable["supplier_id"],
+            party_type,
+            party_id,
             paid_at,
             now,
             now,
@@ -156,6 +171,9 @@ def set_payable_amount(conn: sqlite3.Connection, owner: str, payable_id: str, am
         (amount, now, payable_id, owner),
     )
     if payable["cash_movement_id"]:
+        if abs(float(payable["amount"] or 0) - amount) > 0.005:
+            # O valor deixou de bater com o extrato: a linha volta a pendente.
+            release_movement(conn, owner, payable["cash_movement_id"])
         conn.execute(
             "UPDATE cash_movements SET amount = ?, updated_at = ? WHERE id = ? AND owner_sub = ?",
             (amount, now, payable["cash_movement_id"], owner),
@@ -174,7 +192,7 @@ def cancel_payable(conn: sqlite3.Connection, owner: str, payable_id: str) -> Non
         conn.execute(
             "INSERT INTO cash_movements (id, owner_sub, cash_account_id, type, amount, "
             "description, category, party_type, party_id, date, created_at, updated_at) "
-            "VALUES (?, ?, ?, 'in', ?, ?, ?, 'supplier', ?, ?, ?, ?)",
+            "VALUES (?, ?, ?, 'in', ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 refund_id,
                 owner,
@@ -182,7 +200,8 @@ def cancel_payable(conn: sqlite3.Connection, owner: str, payable_id: str) -> Non
                 payable["amount"],
                 f"Estorno: {payable['description']}",
                 payable["category"],
-                payable["supplier_id"],
+                "supplier" if payable["supplier_id"] else "customer",
+                payable["supplier_id"] or payable["company_id"],
                 now,
                 now,
                 now,
@@ -334,6 +353,8 @@ def reverse_payable(
         return error("Conta a pagar não encontrada.", 404)
     if payable["status"] != "paid":
         return error("Esta conta não está paga.", 409)
+    if is_reconciled(conn, owner, payable["cash_movement_id"]):
+        return error(LOCKED_MESSAGE, 409)
     now = now_ms()
     if payable["cash_movement_id"]:
         conn.execute(

@@ -143,7 +143,8 @@ async def revise_job(
             ).fetchone()
             if found is None:
                 return error("Produto não encontrado.", 404)
-            if is_kit(conn, owner, product_id):
+            # O job de montagem do kit pode continuar com o kit dele.
+            if product_id != before["product_id"] and is_kit(conn, owner, product_id):
                 return error(JOB_MESSAGE)
         after["product_id"] = product_id
     if "quantity" in body:

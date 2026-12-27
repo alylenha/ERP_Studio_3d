@@ -42,7 +42,7 @@ import httpx
 
 from .component_usage import copy_product_components
 from .filament_usage import material_label
-from .kits import production_parts
+from .kits import job_product, production_parts
 from .secret_box import decrypt, encrypt
 from .routers._common import new_id, now_ms
 
@@ -495,7 +495,7 @@ def _product(conn: sqlite3.Connection, owner: str, product_id: str | None) -> sq
 
 
 def apply_product_to_job(
-    conn: sqlite3.Connection, owner: str, job_id: str, product: sqlite3.Row, pieces: float, now: int
+    conn: sqlite3.Connection, owner: str, job_id: str, product: sqlite3.Row | dict, pieces: float, now: int
 ) -> None:
     """Dá ao job a ficha do produto (mesma conta de quotes.open_production_card)."""
     from .routers.jobs import copy_product_checklist
@@ -559,7 +559,7 @@ def create_jobs_for_order(conn: sqlite3.Connection, owner: str, order: dict, ml_
         # Kit: um job por produto filho.
         works = [
             (f"{name} · {part['name']}", f"{title} · {part['name']} ×{part['pieces']:g}", part["pieces"],
-             part["sell_price"], _product(conn, owner, part["product_id"]))
+             part["sell_price"], job_product(conn, owner, part["product_id"]))
             for part in parts or []
         ] or [(name, f"{title} ×{pieces:g}", pieces, sell_price, product)]
         for name, description, pieces, sell_price, product in works:
@@ -654,7 +654,7 @@ def link_open_jobs(conn: sqlite3.Connection, owner: str, item_id: str, variation
                     job_id,
                 ),
             )
-            child = _product(conn, owner, part["product_id"])
+            child = job_product(conn, owner, part["product_id"])
             if child is not None:
                 apply_product_to_job(conn, owner, job_id, child, part["pieces"], now)
     return len(rows)

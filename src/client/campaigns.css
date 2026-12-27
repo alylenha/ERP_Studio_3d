@@ -1,0 +1,151 @@
+/* Campanhas: filtro na lista (painel escuro), etiquetas no detalhe (violeta) e janela. */
+
+.campaign-bar {
+  padding: 0 8px 12px;
+}
+
+.campaign-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.campaign-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 30px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 999px;
+  padding: 5px 12px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+  font-size: 11.5px;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.campaign-chip:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.campaign-chip[aria-pressed='true'] {
+  border-color: #fff;
+  background: #fff;
+  color: #1d1d1f;
+  font-weight: 600;
+}
+
+.campaign-chip:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.campaign-chip em {
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.75;
+}
+
+.campaign-chip small {
+  border-radius: 999px;
+  padding: 1px 7px;
+  background: #ffc61a;
+  color: #1d1d1f;
+  font-size: 9.5px;
+  font-weight: 700;
+}
+
+.campaign-new {
+  border-style: dashed;
+  background: none;
+}
+
+.campaign-selected {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin-top: 10px;
+  font-size: 11px;
+  color: rgba(233, 232, 245, 0.72);
+}
+
+.campaign-selected span {
+  flex: 1 1 180px;
+}
+
+.campaign-selected button {
+  border: 0;
+  padding: 4px 0;
+  background: none;
+  color: #fff;
+  font-size: 11px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.campaign-toggles {
+  margin-top: 8px;
+}
+
+.campaign-pick {
+  margin: 14px 0;
+  border: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.campaign-pick legend {
+  padding: 0 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.campaign-pick legend em {
+  margin-left: 6px;
+  font-style: normal;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.campaign-options {
+  max-height: 260px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 4px 12px;
+}
+
+.campaign-options label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 0;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.campaign-options label + label {
+  border-top: 1px solid var(--line);
+}
+
+.campaign-options input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--indigo);
+}
+
+.campaign-options span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.campaign-options small {
+  color: var(--muted);
+}

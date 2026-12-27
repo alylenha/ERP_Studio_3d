@@ -10,14 +10,23 @@ from fastapi.responses import JSONResponse
 
 from ..auth import current_user
 from ..db import db_dep
-from ..kits import MAX_KIT_ITEMS, MAX_QUANTITY, fresh_item, load_items, refresh_kit, save_kit
+from ..kits import (
+    MAX_KIT_ITEMS,
+    MAX_QUANTITY,
+    current_extras,
+    fresh_item,
+    load_items,
+    read_extras,
+    refresh_kit,
+    save_kit,
+)
 from ._common import error, json_body, now_ms, num, text
 
 router = APIRouter()
 
 
 def _read_items(
-    conn: sqlite3.Connection, owner: str, raw: Any, saved: dict[str, dict]
+    conn: sqlite3.Connection, owner: str, raw: Any, saved: dict[str, dict], minimum: int
 ) -> tuple[list[dict], str | None]:
     """Valida a composição. Filho que já estava no kit mantém a foto gravada:
     editar o kit não atualiza preço de filho às escondidas."""
@@ -36,8 +45,8 @@ def _read_items(
         quantities[product_id] = int(quantity)
     if len(quantities) > MAX_KIT_ITEMS:
         return [], f"Use no máximo {MAX_KIT_ITEMS} produtos por kit."
-    if sum(quantities.values()) < 2:
-        return [], "Um kit precisa de pelo menos duas peças."
+    if sum(quantities.values()) < minimum:
+        return [], "Um kit precisa de pelo menos duas peças, ou de um produto com agregados."
     items = []
     for product_id, quantity in quantities.items():
         fresh = fresh_item(conn, owner, product_id, quantity)
@@ -69,7 +78,13 @@ async def _save(
         saved = {
             item["product_id"]: item for item in load_items(conn, owner, kit_id).get(kit_id, [])
         }
-    items, problem = _read_items(conn, owner, body.get("items"), saved)
+    extras, problem = read_extras(
+        conn, owner, body, current_extras(conn, owner, kit_id) if kit_id else {}
+    )
+    if problem:
+        return error(problem)
+    minimum = 1 if any(extras.values()) else 2
+    items, problem = _read_items(conn, owner, body.get("items"), saved, minimum)
     if problem:
         return error(problem)
     # Sem preço, o kit acompanha a soma dos filhos.
@@ -91,6 +106,7 @@ async def _save(
         identity,
         items,
         price,
+        extras,
         now_ms(),
         text(body.get("version_label")),
         text(body.get("version_notes")),

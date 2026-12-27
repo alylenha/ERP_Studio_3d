@@ -1,4 +1,4 @@
-/* Financeiro › Importar extrato */
+/* Financeiro › Conciliação */
 .board.bank-import {
   grid-template-columns: minmax(280px, 0.62fr) minmax(0, 1.6fr);
 }
@@ -228,9 +228,6 @@ small.bank-error {
 .bank-table tr.on td {
   background: var(--fill);
 }
-.bank-table tr.locked td {
-  opacity: 0.55;
-}
 .bank-table .num {
   text-align: right;
 }
@@ -267,9 +264,6 @@ small.bank-error {
 .bank-party select {
   width: 170px;
 }
-.bank-party select.missing {
-  border-color: var(--danger-ink);
-}
 .bank-cat {
   width: 120px;
 }
@@ -301,4 +295,127 @@ small.bank-error {
   .board.bank-import {
     grid-template-columns: 1fr;
   }
+}
+
+.bank-load {
+  width: 100%;
+  margin-top: 12px;
+}
+.bank-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+.bank-actions button {
+  padding: 6px 11px;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.bank-match small {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+}
+.bank-panel {
+  display: grid;
+  gap: 14px;
+  padding: 4px 0;
+}
+.bank-panel h5 {
+  margin: 0 0 6px;
+  font-size: 12px;
+  color: var(--ink);
+}
+.bank-candidates {
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0;
+  max-height: 190px;
+  overflow: auto;
+  display: grid;
+  gap: 2px;
+}
+.bank-candidates label {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  gap: 10px;
+  align-items: center;
+  padding: 5px 4px;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.bank-panel-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+.bank-panel .pay-btn {
+  padding: 8px 14px;
+}
+.bank-duplicates {
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: 14px;
+  background: var(--warn-soft);
+  color: var(--warn-ink);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.bank-duplicates p {
+  margin: 0 0 8px;
+}
+.bank-duplicates ul {
+  list-style: none;
+  margin: 0 0 10px;
+  padding: 0;
+  max-height: 240px;
+  overflow: auto;
+}
+.bank-duplicates label {
+  display: grid;
+  grid-template-columns: auto 86px minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px;
+  padding: 5px 0;
+  cursor: pointer;
+}
+
+.open-bills-links {
+  display: flex;
+  gap: 6px;
+}
+.open-bills ul {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+}
+.open-bills li {
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1fr) auto auto;
+  gap: 12px;
+  align-items: center;
+  padding: 8px 0;
+  border-top: 1px solid var(--separator);
+  font-size: 13px;
+}
+.open-bills li .pill {
+  text-align: center;
+}
+.open-bills-main {
+  min-width: 0;
+}
+.open-bills-main strong,
+.open-bills-main small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.open-bills-main small {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.bank-import-detail .detail-head .segmented {
+  align-self: flex-start;
 }

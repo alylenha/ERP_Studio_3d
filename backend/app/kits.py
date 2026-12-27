@@ -6,6 +6,10 @@ estoque de prontos funcionam como sempre. A composição vigente fica em
 filho muda e a mudança não é levada ao kit, a foto fica diferente do cadastro:
 é essa diferença que acende o alerta, sem nenhum outro estado para manter.
 
+Agregados do próprio kit (caixa, etiqueta, fita) ficam nos `inputs` da versão com
+as mesmas chaves da calculadora (`aggregates` e `finishing`). Entram no custo e na
+soma sugerida pelo custo, e viram a ficha do kit em `product_components`.
+
 Kit dentro de kit não é permitido.
 """
 
@@ -15,8 +19,12 @@ import json
 import sqlite3
 from typing import Any
 
-from .routers._common import new_id, num
+from .campaigns import join_current_campaign
+from .component_usage import sync_product_components
+from .routers._common import new_id, num, text
 
+EXTRA_KEYS = ("aggregates", "finishing")
+ASSEMBLY_NAME = "Montagem do kit"
 KIT_ACTIONS = ("apply", "ignore")
 MAX_KIT_ITEMS = 50
 MAX_QUANTITY = 9999
@@ -44,6 +52,75 @@ def charges_of(inputs: Any) -> tuple[float, float]:
     per_order = num(data.get("piecesPerOrder"), 1.0) or 1.0
     fixed = max(num(data.get("platformFixed"), 0.0) or 0.0, 0.0)
     return pct, fixed / (per_order if per_order > 0 else 1.0)
+
+
+def extras_of(inputs: Any) -> dict[str, list[dict]]:
+    """Agregados do próprio kit, nas duas listas da calculadora."""
+    data = _dict(inputs)
+    return {
+        key: [item for item in data.get(key) or [] if isinstance(item, dict)]
+        for key in EXTRA_KEYS
+    }
+
+
+def extra_cost(item: dict) -> float:
+    """Mesma conta da calculadora: quantidade × custo, menos o desconto."""
+    discount = min(max(num(item.get("discountPct"), 0.0) or 0.0, 0.0), 100.0)
+    quantity = max(num(item.get("quantity"), 0.0) or 0.0, 0.0)
+    return quantity * max(num(item.get("unitCost"), 0.0) or 0.0, 0.0) * (1 - discount / 100)
+
+
+def extras_cost(extras: dict[str, list[dict]]) -> float:
+    return sum(extra_cost(item) for items in extras.values() for item in items)
+
+
+def read_extras(
+    conn: sqlite3.Connection, owner: str, body: dict, saved: dict[str, list[dict]]
+) -> tuple[dict[str, list[dict]], str | None]:
+    """Valida os agregados vindos da tela; lista ausente mantém a gravada."""
+    extras: dict[str, list[dict]] = {}
+    known = {item.get("materialId") for items in saved.values() for item in items}
+    for key in EXTRA_KEYS:
+        if key not in body:
+            extras[key] = saved.get(key, [])
+            continue
+        raw = body[key]
+        if not isinstance(raw, list) or not all(isinstance(entry, dict) for entry in raw):
+            return {}, "Lista de agregados inválida."
+        if len(raw) > MAX_KIT_ITEMS:
+            return {}, f"Use no máximo {MAX_KIT_ITEMS} agregados por lista."
+        extras[key] = []
+        for index, entry in enumerate(raw):
+            name = (text(entry.get("name")) or "")[:120]
+            if not name:
+                return {}, "Informe o nome de cada agregado."
+            quantity, cost = num(entry.get("quantity")), num(entry.get("unitCost"))
+            if quantity is None or quantity <= 0:
+                return {}, f'A quantidade de "{name}" precisa ser maior que zero.'
+            if cost is None or cost < 0:
+                return {}, f'O custo de "{name}" não pode ser negativo.'
+            item = {
+                "id": text(entry.get("id")) or f"kit-{key}-{index}",
+                "name": name,
+                "quantity": quantity,
+                "unitCost": cost,
+                "discountPct": min(max(num(entry.get("discountPct"), 0.0) or 0.0, 0.0), 100.0),
+            }
+            material_id = text(entry.get("materialId"))
+            if material_id:
+                material = conn.execute(
+                    "SELECT unit FROM materials WHERE id = ? AND owner_sub = ? "
+                    "AND category = 'aggregate'",
+                    (material_id, owner),
+                ).fetchone()
+                if material is None and material_id not in known:
+                    return {}, f'"{name}" não está mais no Estoque. Recarregue a página.'
+                item["materialId"] = material_id
+                item["unit"] = material["unit"] if material else text(entry.get("unit")) or "un"
+            if key == "finishing" and entry.get("group") == "packaging":
+                item["group"] = "packaging"
+            extras[key].append(item)
+    return extras, None
 
 
 def _cents(value: float) -> int:
@@ -107,14 +184,15 @@ def fresh_item(
     }
 
 
-def totals(items: list[dict], manual_price: float | None) -> dict:
+def totals(items: list[dict], manual_price: float | None, extras: float = 0.0) -> dict:
     """Custo, preço e margem do kit a partir das fotos dos filhos.
 
     As taxas em % são a média dos filhos, pesada pelo preço. A taxa fixa é
-    cobrada por venda, então vale a maior e não a soma.
+    cobrada por venda, então vale a maior e não a soma. `extras` é o custo dos
+    agregados do kit, somado também ao preço sugerido.
     """
-    cost = sum(item["cost_price"] * item["quantity"] for item in items)
-    suggested = round(sum(item["sell_price"] * item["quantity"] for item in items), 2)
+    cost = sum(item["cost_price"] * item["quantity"] for item in items) + extras
+    suggested = round(sum(item["sell_price"] * item["quantity"] for item in items) + extras, 2)
     sell = suggested if manual_price is None else manual_price
     weights = [item["sell_price"] * item["quantity"] for item in items]
     if sum(weights) > 0:
@@ -143,6 +221,10 @@ def _version_inputs(conn: sqlite3.Connection, owner: str, kit_id: str) -> dict:
     return _dict(row["inputs"]) if row is not None else {}
 
 
+def current_extras(conn: sqlite3.Connection, owner: str, kit_id: str) -> dict[str, list[dict]]:
+    return extras_of(_version_inputs(conn, owner, kit_id))
+
+
 def manual_price_of(inputs: Any) -> float | None:
     """Preço específico do kit, ou None quando ele acompanha a soma dos filhos."""
     return num(_dict(inputs).get("kitManualPrice"))
@@ -152,9 +234,13 @@ def kits_payload(conn: sqlite3.Connection, owner: str, kit_id: str | None = None
     """Composição de cada kit como a tela usa."""
     payload = {}
     for key, items in load_items(conn, owner, kit_id).items():
+        inputs = _version_inputs(conn, owner, key)
+        extras = extras_of(inputs)
         payload[key] = {
-            "manualPrice": manual_price_of(_version_inputs(conn, owner, key)),
-            "suggestedPrice": totals(items, None)["suggested"],
+            "manualPrice": manual_price_of(inputs),
+            "suggestedPrice": totals(items, None, extras_cost(extras))["suggested"],
+            "aggregates": extras["aggregates"],
+            "finishing": extras["finishing"],
             "stale": any(is_stale(item) for item in items),
             "items": [
                 {
@@ -212,12 +298,13 @@ def save_kit(
     identity: dict,
     items: list[dict],
     manual_price: float | None,
+    extras: dict[str, list[dict]],
     now: int,
     label: str | None = None,
     notes: str | None = None,
 ) -> str:
     """Cria o kit ou grava uma nova versão vigente dele. Devolve o id."""
-    result = totals(items, manual_price)
+    result = totals(items, manual_price, extras_cost(extras))
     weight = sum(float(item["weight_g"] or 0) * item["quantity"] for item in items)
     hours = sum(float(item["print_hours"] or 0) * item["quantity"] for item in items)
     # Mesmas chaves da calculadora: peso, horas e taxas são lidos dali pela
@@ -234,6 +321,7 @@ def save_kit(
             "cardPct": 0,
             "platformFixed": result["fixed_fee"],
             "piecesPerOrder": 1,
+            **extras,
             "kitItems": [
                 {
                     key: item[key]
@@ -259,6 +347,15 @@ def save_kit(
                 "value": item["cost_price"] * item["quantity"],
             }
             for item in items
+        ]
+        + [
+            {
+                "key": f"agregado:{item.get('materialId') or item['name']}",
+                "label": f"{item['quantity']:g}× {item['name']}",
+                "value": extra_cost(item),
+            }
+            for group in extras.values()
+            for item in group
         ],
         ensure_ascii=False,
     )
@@ -271,6 +368,7 @@ def save_kit(
             "VALUES (?, ?, ?, 1, 1, ?, ?)",
             (kit_id, owner, identity["name"], now, now),
         )
+        join_current_campaign(conn, owner, kit_id, now)
     else:
         last = conn.execute(
             "SELECT MAX(version) AS version FROM product_versions "
@@ -329,6 +427,7 @@ def save_kit(
         ),
     )
     _write_items(conn, owner, kit_id, items, now)
+    sync_product_components(conn, owner, kit_id, inputs, now)
     return kit_id
 
 
@@ -359,9 +458,19 @@ def refresh_kit(
         "SELECT name, sku, description FROM products WHERE id = ? AND owner_sub = ?",
         (kit_id, owner),
     ).fetchone()
-    manual = manual_price_of(_version_inputs(conn, owner, kit_id))
+    inputs = _version_inputs(conn, owner, kit_id)
     label = f"Atualização: {', '.join(updated)}"[:120]
-    save_kit(conn, owner, kit_id, dict(kit), fresh, manual, now, label)
+    save_kit(
+        conn,
+        owner,
+        kit_id,
+        dict(kit),
+        fresh,
+        manual_price_of(inputs),
+        extras_of(inputs),
+        now,
+        label,
+    )
     return updated
 
 
@@ -419,8 +528,10 @@ def child_impact(
         ]
         if not any(changed):
             continue
-        manual = manual_price_of(_version_inputs(conn, owner, kit_id))
-        old_total, new_total = totals(before, manual), totals(after, manual)
+        kit_inputs = _version_inputs(conn, owner, kit_id)
+        manual = manual_price_of(kit_inputs)
+        extras = extras_cost(extras_of(kit_inputs))
+        old_total, new_total = totals(before, manual, extras), totals(after, manual, extras)
         name = conn.execute(
             "SELECT name FROM products WHERE id = ? AND owner_sub = ?", (kit_id, owner)
         ).fetchone()["name"]
@@ -429,6 +540,7 @@ def child_impact(
                 "kitId": kit_id,
                 "name": name,
                 "manualPrice": manual is not None,
+                "extrasCost": extras,
                 "costBefore": old_total["cost"],
                 "costAfter": new_total["cost"],
                 "sellBefore": old_total["sell"],
@@ -486,7 +598,8 @@ def production_parts(
     """Produtos que o kit manda para a produção; None se o produto não é kit.
 
     Cada filho vira um job com o próprio filamento, tempo e checklist. O valor
-    vendido é dividido na proporção do preço dos filhos.
+    vendido é dividido na proporção do preço dos filhos. Kit com agregados ganha
+    mais um job, sem impressão: a montagem, que dá baixa neles ao ser concluída.
     """
     kit = conn.execute(
         "SELECT is_kit FROM products WHERE id = ? AND owner_sub = ?", (product_id, owner)
@@ -497,15 +610,40 @@ def production_parts(
     weights = [item["current_sell_price"] * item["quantity"] for item in items]
     if sum(weights) <= 0:
         weights = [item["quantity"] for item in items]
-    return [
-        {
-            "product_id": item["product_id"],
-            "name": item["name"],
-            "pieces": pieces * item["quantity"],
-            "sell_price": sell_total * weight / sum(weights),
-        }
+    works = [
+        (item["product_id"], item["name"], pieces * item["quantity"], weight)
         for item, weight in zip(items, weights)
     ]
+    extras = extras_of(_version_inputs(conn, owner, product_id))
+    if any(extras.values()):
+        works.append((product_id, ASSEMBLY_NAME, pieces, extras_cost(extras)))
+    total = sum(weight for *_, weight in works)
+    return [
+        {
+            "product_id": work_id,
+            "name": name,
+            "pieces": quantity,
+            "sell_price": sell_total * weight / total,
+        }
+        for work_id, name, quantity, weight in works
+    ]
+
+
+def job_product(conn: sqlite3.Connection, owner: str, product_id: str) -> dict | None:
+    """Ficha por peça que o job usa. A do kit é só a montagem: nada é impresso
+    nela e o custo é o dos agregados, porque os filhos têm os próprios jobs."""
+    row = conn.execute(
+        "SELECT id, sku, material_id, weight_g, print_hours, cost_price, is_kit FROM products "
+        "WHERE id = ? AND owner_sub = ?",
+        (product_id, owner),
+    ).fetchone()
+    if row is None:
+        return None
+    product = dict(row)
+    if product["is_kit"]:
+        extras = extras_of(_version_inputs(conn, owner, product_id))
+        product.update(weight_g=0, print_hours=0, cost_price=extras_cost(extras))
+    return product
 
 
 def is_kit(conn: sqlite3.Connection, owner: str, product_id: str | None) -> bool:

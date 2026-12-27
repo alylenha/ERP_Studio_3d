@@ -293,6 +293,96 @@ def test_mercado_livre_order_with_kit(client, catalog):
     assert len(jobs(client)) == 4
 
 
+# ---------- agregados do kit ----------
+
+
+@pytest.fixture()
+def caixa(client):
+    body = {"category": "aggregate", "name": "Caixa", "unit": "un", "cost_per_unit": 3, "current_stock": 20}
+    response = client.post("/api/materials", json=body)
+    assert response.status_code == 201, response.text
+    return response.json()["material"]["id"]
+
+
+def box(caixa, **extra):
+    return {"name": "Caixa", "quantity": 2, "unitCost": 3, "materialId": caixa, "group": "packaging", **extra}
+
+
+FITA = {"name": "Fita", "quantity": 1, "unitCost": 4, "discountPct": 50}
+
+
+def with_extras(client, catalog, caixa, **extra):
+    entries = items((catalog["vaso"], 2), (catalog["base"], 1))
+    return make_kit(client, entries, aggregates=[FITA], finishing=[box(caixa)], **extra)
+
+
+def stock_of(client, material_id):
+    rows = client.get("/api/materials").json()["materials"]
+    return next(row for row in rows if row["id"] == material_id)["currentStock"]
+
+
+def test_aggregates_enter_cost_and_suggestion(client, catalog, caixa):
+    kit = get(client, with_extras(client, catalog, caixa).json()["product"]["id"])
+    # Produtos 25/80 + caixa 6 + fita 4 com 50% de desconto.
+    assert (kit["costPrice"], kit["sellPrice"], kit["kit"]["suggestedPrice"]) == (33, 88, 88)
+    assert kit["kit"]["finishing"][0]["group"] == "packaging"
+    assert [line["value"] for line in json.loads(kit["costBreakdown"])] == [20, 5, 2, 6]
+
+
+def test_one_product_with_aggregates_is_a_kit(client, catalog, caixa):
+    one = items((catalog["vaso"], 1))
+    assert make_kit(client, one).status_code == 400
+    assert make_kit(client, one, finishing=[box(caixa)]).status_code == 201
+
+
+@pytest.mark.parametrize(
+    "bad", [{"quantity": 0}, {"quantity": "x"}, {"unitCost": -1}, {"name": " "}, {"materialId": "nada"}]
+)
+def test_bad_aggregate_is_refused(client, catalog, caixa, bad):
+    entries = items((catalog["vaso"], 2))
+    assert make_kit(client, entries, finishing=[box(caixa, **bad)]).status_code == 400
+    assert make_kit(client, entries, finishing="x").status_code == 400
+
+
+def test_aggregates_survive_child_update_and_version_change(client, catalog, caixa):
+    kit_id = with_extras(client, catalog, caixa).json()["product"]["id"]
+    impact = adjust(client, catalog["vaso"], 12, 35).json()["kits"]
+    preview = next(kit for kit in impact if kit["kitId"] == kit_id)
+    assert (preview["costBefore"], preview["costAfter"], preview["extrasCost"]) == (33, 37, 8)
+    adjust(client, catalog["vaso"], 12, 35, kit_action="apply")
+    kit = get(client, kit_id)
+    assert (kit["costPrice"], kit["sellPrice"]) == (37, 98) and len(kit["kit"]["finishing"]) == 1
+
+    entries = items((catalog["vaso"], 2))
+    client.put(f"/api/kits/{kit_id}", json={"name": "K", "items": entries, "aggregates": [], "finishing": []})
+    assert get(client, kit_id)["costPrice"] == 24
+    first = versions(client, kit_id)[1]
+    client.post(f"/api/products/{kit_id}/versions/{first['id']}/activate")
+    assert get(client, kit_id)["kit"]["finishing"][0]["name"] == "Caixa"
+
+
+def test_assembly_job_takes_aggregates_from_stock(client, catalog, caixa):
+    kit_id = with_extras(client, catalog, caixa).json()["product"]["id"]
+    entries = [{"product_id": kit_id, "description": "Kit", "quantity": 2, "unit_price": 88}]
+    quote = client.post("/api/quotes", json={"items": entries}).json()["quote"]
+    client.patch(f"/api/quotes/{quote['id']}", json={"crm_stage": "producing"})
+    found = {job["productId"]: job for job in jobs(client)}
+    assert set(found) == {catalog["vaso"], catalog["base"], kit_id}
+    assembly = found[kit_id]
+    assert assembly["name"].endswith("Montagem do kit")
+    assert (assembly["quantity"], assembly["filamentUsed"], assembly["printTime"], assembly["costPrice"]) == (2, 0, 0, 16)
+    assert sum(job["sellPrice"] for job in found.values()) == pytest.approx(176)
+    assert sum(job["costPrice"] for job in found.values()) == pytest.approx(66)
+
+    # Editar mantendo o mesmo kit é permitido e escala os agregados.
+    body = {"product_id": kit_id, "quantity": 3, "reason": "mais um"}
+    assert client.post(f"/api/print-jobs/{assembly['id']}/revise", json=body).status_code == 200
+    assert stock_of(client, caixa) == 20
+    response = client.patch(f"/api/print-jobs/{assembly['id']}", json={"stage": "done"})
+    assert response.status_code == 200, response.text
+    assert stock_of(client, caixa) == 14
+
+
 # ---------- banco antigo ----------
 
 

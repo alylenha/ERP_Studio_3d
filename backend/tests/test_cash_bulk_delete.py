@@ -22,23 +22,22 @@ def client(tmp_path, monkeypatch):
 
 
 @pytest.fixture()
-def movements(client):
+def movements(client, tmp_path):
+    """Lançamentos antigos, sem fatura: os únicos que ainda se excluem direto."""
     company = client.post("/api/companies", json={"name": "Cliente"}).json()["company"]
     account = client.post("/api/cash-accounts", json={"name": "Caixa"}).json()["cash_account"]
-    ids = []
-    for amount in (10, 20, 30):
-        response = client.post(
-            "/api/cash-movements",
-            json={
-                "cash_account_id": account["id"],
-                "type": "in",
-                "amount": amount,
-                "description": f"Lançamento {amount}",
-                "party_type": "customer",
-                "party_id": company["id"],
-            },
+    conn = sqlite3.connect(tmp_path / "test.db")
+    owner = conn.execute("SELECT owner_sub FROM cash_accounts LIMIT 1").fetchone()[0]
+    ids = [f"m{amount}" for amount in (10, 20, 30)]
+    for movement_id in ids:
+        conn.execute(
+            "INSERT INTO cash_movements (id, owner_sub, cash_account_id, type, amount, description,"
+            " party_type, party_id, date, created_at, updated_at)"
+            " VALUES (?, ?, ?, 'in', ?, 'Antigo', 'customer', ?, 0, 0, 0)",
+            (movement_id, owner, account["id"], int(movement_id[1:]), company["id"]),
         )
-        ids.append(response.json()["cash_movement"]["id"])
+    conn.commit()
+    conn.close()
     return ids
 
 

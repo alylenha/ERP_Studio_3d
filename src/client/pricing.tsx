@@ -2,8 +2,6 @@ import { useMemo, useState, type CSSProperties, type FormEvent } from 'react'
 import type {
   Material,
   Product,
-  ProductionLot,
-  ProductionLotMaterial,
 } from '../shared/types'
 import { toNumber } from './number'
 import {
@@ -22,17 +20,71 @@ export type LineItem = {
   unit?: string
   /** Desconto sobre o item, em % (0 a 100). */
   discountPct?: number
+  /** Só em `finishing`: item da lista Embalagem. Sem grupo, é Acabamento. */
+  group?: 'packaging'
+}
+
+/** Listas de itens da calculadora; cada uma busca só o seu tipo no Estoque. */
+export type LineSection = 'aggregates' | 'finishing' | 'packaging'
+
+const SECTION_LABELS: Record<LineSection, string> = {
+  aggregates: 'Insumos agregados',
+  finishing: 'Acabamento',
+  packaging: 'Embalagem',
+}
+
+/** Lista da calculadora que corresponde ao tipo do item no Estoque. */
+function sectionOf(material: Material): LineSection {
+  // Itens de montagem (cola, parafuso) ficam na peça: entram com os agregados.
+  return material.supplyGroup === 'finishing' || material.supplyGroup === 'packaging'
+    ? material.supplyGroup
+    : 'aggregates'
+}
+
+export function stockForSection(materials: Material[], section: LineSection) {
+  return materials.filter(
+    (material) => material.category === 'aggregate' && sectionOf(material) === section,
+  )
+}
+
+type FinishingSection = Exclude<LineSection, 'aggregates'>
+
+/**
+ * Acabamento e embalagem são gravados juntos em `finishing`. Item salvo antes
+ * da separação não tem grupo: vale o tipo dele no Estoque e, sem isso, Acabamento.
+ */
+export function finishingItemsOf(items: LineItem[], section: FinishingSection, stock: Material[]) {
+  const packagingIds = new Set(stockForSection(stock, 'packaging').map((material) => material.id))
+  return items.filter((item) => {
+    const packaging =
+      item.group === 'packaging' || Boolean(item.materialId && packagingIds.has(item.materialId))
+    return packaging === (section === 'packaging')
+  })
+}
+
+/** Troca os itens de uma das duas listas e preserva os da outra. */
+export function replaceFinishingItems(
+  items: LineItem[],
+  section: FinishingSection,
+  stock: Material[],
+  next: LineItem[],
+): LineItem[] {
+  return section === 'finishing'
+    ? [...next, ...finishingItemsOf(items, 'packaging', stock)]
+    : [
+        ...finishingItemsOf(items, 'finishing', stock),
+        ...next.map((item): LineItem => ({ ...item, group: 'packaging' })),
+      ]
 }
 
 export type PricingInputs = {
-  productionLotId: string
   /** Filamento escolhido no estoque: vai junto com o produto e com o job. */
   materialId?: string
   pieces: number
   weightG: number
   purgePct: number
   manualCostPerKg: number
-  /** Cost of the material already consumed by the linked lot, per piece. */
+  /** Custo de material fixo por peça; se > 0, substitui o cálculo por peso. */
   materialPerPiece: number
   printHours: number
   powerWatts: number
@@ -91,11 +143,10 @@ const DEFAULT_AGGREGATES: LineItem[] = []
 
 const DEFAULT_FINISHING: LineItem[] = [
   { id: 'f1', name: 'Lixa / massa', quantity: 1, unitCost: 0.15 },
-  { id: 'f2', name: 'Caixa e etiqueta', quantity: 1, unitCost: 0.5 },
+  { id: 'f2', name: 'Caixa e etiqueta', quantity: 1, unitCost: 0.5, group: 'packaging' },
 ]
 
 export const DEFAULT_PRICING_INPUTS: PricingInputs = {
-  productionLotId: '',
   pieces: 10,
   weightG: 45,
   purgePct: 8,
@@ -148,6 +199,7 @@ export function applyPricingDefaults(
       name: item.name,
       quantity: item.quantity,
       unitCost: item.unitCost,
+      ...(item.group ? { group: item.group } : {}),
     }))
   return next
 }
@@ -162,6 +214,7 @@ export function pickPricingDefaults(inputs: PricingInputs): PricingDefaults {
       name: item.name.trim(),
       quantity: positive(item.quantity),
       unitCost: positive(item.unitCost),
+      ...(item.group ? { group: item.group } : {}),
     }))
   return defaults
 }
@@ -445,12 +498,14 @@ type StockOption = { kind: 'stock'; material: Material } | { kind: 'free'; name:
 
 function StockSearch({
   stock,
+  section,
   linkedIds,
   onPickStock,
   onPickFree,
   label,
 }: {
   stock: Material[]
+  section: LineSection
   linkedIds: Set<string>
   onPickStock: (material: Material) => void
   onPickFree: (name: string) => void
@@ -460,18 +515,24 @@ function StockSearch({
   const [open, setOpen] = useState(false)
   const [active, setActive] = useState(0)
   const term = normalizeText(query)
-  const matches = stock
-    .filter((material) => !linkedIds.has(material.id))
-    .filter((material) => {
-      if (!term) return true
-      const haystack = normalizeText(
-        [material.name, material.brand, material.colorName, material.supplier, material.location]
-          .filter(Boolean)
-          .join(' '),
-      )
-      return term.split(/\s+/).every((part) => haystack.includes(part))
-    })
-    .slice(0, 8)
+  const matchesTerm = (material: Material) => {
+    if (!term) return true
+    const haystack = normalizeText(
+      [material.name, material.brand, material.colorName, material.supplier, material.location]
+        .filter(Boolean)
+        .join(' '),
+    )
+    return term.split(/\s+/).every((part) => haystack.includes(part))
+  }
+  const available = stockForSection(stock, section).filter(
+    (material) => !linkedIds.has(material.id),
+  )
+  const matches = available.filter(matchesTerm).slice(0, 8)
+  // Achou o item, mas ele é de outro tipo: diz em qual lista procurar.
+  const elsewhere =
+    term && !matches.length
+      ? stock.find((material) => sectionOf(material) !== section && matchesTerm(material))
+      : undefined
   const exact = stock.some((material) => normalizeText(material.name) === term)
   const options: StockOption[] = [
     ...matches.map((material): StockOption => ({ kind: 'stock', material })),
@@ -553,12 +614,21 @@ function StockSearch({
               )}
             </li>
           ))}
-          {!options.length && (
+          {elsewhere ? (
             <li className="is-empty">
-              {stock.length
-                ? 'Todos os itens do Estoque já estão na lista.'
-                : 'Nenhum item agregado no Estoque. Cadastre em Estoque → Agregados.'}
+              “{elsewhere.name}” é do tipo {SECTION_LABELS[sectionOf(elsewhere)]} no Estoque: adicione
+              pela lista {SECTION_LABELS[sectionOf(elsewhere)]}.
             </li>
+          ) : (
+            !options.length && (
+              <li className="is-empty">
+                {stockForSection(stock, section).length
+                  ? 'Todos os itens deste tipo já estão na lista.'
+                  : section === 'aggregates'
+                    ? 'Nenhum item agregado no Estoque. Cadastre em Estoque → Agregados.'
+                    : `Nenhum item de ${SECTION_LABELS[section]} no Estoque. Cadastre em Estoque → Insumos.`}
+              </li>
+            )
           )}
         </ul>
       )}
@@ -573,14 +643,19 @@ export function LineItemsEditor({
   suggestions,
   onChange,
   stock,
+  section = 'aggregates',
+  unitLabel = 'peça',
 }: {
   title: string
   hint: string
   items: LineItem[]
   suggestions: string[]
   onChange: (items: LineItem[]) => void
-  /** Itens do Estoque que a busca lista e que podem ser vinculados. */
+  /** Todos os agregados do Estoque; a busca lista só os do tipo de `section`. */
   stock?: Material[]
+  section?: LineSection
+  /** A que se refere o total da lista: peça (calculadora) ou kit. */
+  unitLabel?: string
 }) {
   const update = (id: string, patch: Partial<LineItem>) =>
     onChange(items.map((item) => (item.id === id ? { ...item, ...patch } : item)))
@@ -600,7 +675,9 @@ export function LineItemsEditor({
     <div className="calc-lines-editor">
       <div className="calc-lines-head">
         <span>{title}</span>
-        <em>{brl(total)} / peça</em>
+        <em>
+          {brl(total)} / {unitLabel}
+        </em>
       </div>
       <p className="calc-hint">{hint}</p>
       {withDiscount && items.length > 0 && (
@@ -712,6 +789,7 @@ export function LineItemsEditor({
       {stock ? (
         <StockSearch
           stock={stock}
+          section={section}
           linkedIds={linkedIds}
           label={`Adicionar a ${title} do Estoque`}
           onPickStock={(material) =>
@@ -740,8 +818,6 @@ export function LineItemsEditor({
 
 export function PricingCalculator({
   materials,
-  productionLots,
-  consumption,
   product,
   initialInputs,
   defaults,
@@ -751,8 +827,6 @@ export function PricingCalculator({
   onNewCalculation,
 }: {
   materials: Material[]
-  productionLots: ProductionLot[]
-  consumption: ProductionLotMaterial[]
   product: Product | null
   initialInputs?: PricingInputs
   /** Padrões de custo salvos; null = valores de fábrica. */
@@ -828,28 +902,8 @@ export function PricingCalculator({
     return rows
   }, [result, stackTotal])
 
-  const linkedLot = productionLots.find((lot) => lot.id === inputs.productionLotId) ?? null
-  const linkedConsumption = consumption.filter(
-    (row) => row.productionLotId === inputs.productionLotId,
-  )
-  const linkedMaterialTotal = linkedConsumption.reduce((sum, row) => sum + row.total, 0)
-
   const set = <K extends keyof PricingInputs>(key: K, value: PricingInputs[K]) =>
     setInputs((previous) => ({ ...previous, [key]: value }))
-
-  function applyLot(lotId: string) {
-    const lot = productionLots.find((item) => item.id === lotId) ?? null
-    const consumed = consumption
-      .filter((row) => row.productionLotId === lotId)
-      .reduce((sum, row) => sum + row.total, 0)
-    setInputs((previous) => ({
-      ...previous,
-      productionLotId: lotId,
-      pieces: lot ? positive(lot.quantityPieces) || previous.pieces : previous.pieces,
-      weightG: lot && lot.pieceWeightG > 0 ? lot.pieceWeightG : previous.weightG,
-      materialPerPiece: lot ? consumed / (positive(lot.quantityPieces) || 1) : 0,
-    }))
-  }
 
   function applyMaterial(materialId: string) {
     const material = materials.find((item) => item.id === materialId)
@@ -871,6 +925,8 @@ export function PricingCalculator({
 
   const aggregateMaterials = materials.filter((material) => material.category === 'aggregate')
   // Itens livres (fora do Estoque) só são gravados com a permissão do usuário.
+  const setFinishing = (section: 'finishing' | 'packaging', items: LineItem[]) =>
+    set('finishing', replaceFinishingItems(inputs.finishing, section, aggregateMaterials, items))
   const freeItems = [...freeLineItems(inputs.aggregates), ...freeLineItems(inputs.finishing)]
   const freeKey = freeItems.map((item) => `${item.id}:${item.name.trim()}`).join('|')
   // Guarda quais itens livres o usuário viu no aviso; mudou a lista, pergunta de novo.
@@ -953,102 +1009,48 @@ export function PricingCalculator({
         )}
       </div>
       <div className="calc-inputs">
-        {onEditDefaults && (
-          <div className="calc-defaults-bar">
-            <p>
-              {defaults
-                ? 'Custos de operação preenchidos com os seus padrões.'
-                : 'Custos de operação com os valores de fábrica.'}{' '}
-              Alterar um campo aqui vale só para este cálculo.
-            </p>
-            <div className="calc-defaults-actions">
-              <button
-                type="button"
-                className="tiny-btn"
-                title="Volta energia, máquina, hora homem, acabamento, taxas e margem aos padrões, sem mexer em peças, peso, tempo e material"
-                onClick={() =>
-                  setInputs((previous) =>
-                    applyPricingDefaults(
-                      previous,
-                      defaults ?? pickPricingDefaults(DEFAULT_PRICING_INPUTS),
-                    ),
-                  )
-                }
-              >
-                Aplicar padrões
-              </button>
-              <button type="button" className="tiny-btn" onClick={onEditDefaults}>
-                Editar padrões
-              </button>
-            </div>
-          </div>
-        )}
         <section className="calc-card">
-          <h3>Lote e material</h3>
+          <h3>Peças e material</h3>
           <p className="calc-hint">
-            Vincule um lote de produção do Estoque para usar o custo real do material consumido, ou
-            preencha manualmente.
+            Escolha um material do Estoque para usar o custo dele, ou preencha manualmente.
           </p>
           <label className="calc-field">
-            <span>Lote de produção</span>
-            <select value={inputs.productionLotId} onChange={(event) => applyLot(event.target.value)}>
-              <option value="">Sem vínculo (manual)</option>
-              {productionLots.map((lot) => (
-                <option key={lot.id} value={lot.id}>
-                  {lot.code} · {lot.name} · {lot.quantityPieces} peça(s)
-                </option>
-              ))}
+            <span>Usar custo do Estoque</span>
+            <select
+              value={inputs.materialId ?? ''}
+              onChange={(event) => applyMaterial(event.target.value)}
+            >
+              <option value="">Escolher material…</option>
+              {materials
+                .filter((material) => material.category !== 'aggregate')
+                .map((material) => (
+                  <option key={material.id} value={material.id}>
+                    {material.name} · {brl(material.costPerUnit)}/{material.unit}
+                  </option>
+                ))}
             </select>
           </label>
-          {linkedLot ? (
-            <p className="calc-chip">
-              {linkedLot.quantityPieces} peça(s) · {linkedLot.pieceWeightG} g/peça · material do lote{' '}
-              <strong>{brl(linkedMaterialTotal)}</strong> ·{' '}
-              <strong>
-                {brl(inputs.materialPerPiece)}/peça
-              </strong>
-            </p>
-          ) : (
-            <>
-              <label className="calc-field">
-                <span>Usar custo do Estoque</span>
-                <select
-                  value={inputs.materialId ?? ''}
-                  onChange={(event) => applyMaterial(event.target.value)}
-                >
-                  <option value="">Escolher material…</option>
-                  {materials
-                    .filter((material) => material.category !== 'aggregate')
-                    .map((material) => (
-                      <option key={material.id} value={material.id}>
-                        {material.name} · {brl(material.costPerUnit)}/{material.unit}
-                      </option>
-                    ))}
-                </select>
-              </label>
-              <div className="calc-grid-2">
-                <NumberField label="Peças na mesa (lote)" value={inputs.pieces} onChange={(value) => set('pieces', value)} />
-                <NumberField
-                  label="Peso por peça"
-                  value={inputs.weightG}
-                  onChange={(value) => set('weightG', value)}
-                  suffix="g"
-                />
-                <NumberField
-                  label="Filamento"
-                  value={inputs.manualCostPerKg}
-                  onChange={(value) => set('manualCostPerKg', value)}
-                  suffix="R$/kg"
-                />
-                <NumberField
-                  label="Purga / torre"
-                  value={inputs.purgePct}
-                  onChange={(value) => set('purgePct', value)}
-                  suffix="%"
-                />
-              </div>
-            </>
-          )}
+          <div className="calc-grid-2">
+            <NumberField label="Peças na mesa (lote)" value={inputs.pieces} onChange={(value) => set('pieces', value)} />
+            <NumberField
+              label="Peso por peça"
+              value={inputs.weightG}
+              onChange={(value) => set('weightG', value)}
+              suffix="g"
+            />
+            <NumberField
+              label="Filamento"
+              value={inputs.manualCostPerKg}
+              onChange={(value) => set('manualCostPerKg', value)}
+              suffix="R$/kg"
+            />
+            <NumberField
+              label="Purga / torre"
+              value={inputs.purgePct}
+              onChange={(value) => set('purgePct', value)}
+              suffix="%"
+            />
+          </div>
         </section>
 
         <section className="calc-card">
@@ -1112,22 +1114,32 @@ export function PricingCalculator({
         </section>
 
         <section className="calc-card">
-          <h3>Acabamento e insumos agregados</h3>
+          <h3>Insumos agregados, acabamento e embalagem</h3>
           <LineItemsEditor
             title="Insumos agregados"
-            hint="Peças compradas que entram no produto: corrente, argola, ímã, base de alumínio."
+            hint="Peças e itens de montagem que ficam no produto: corrente, argola, ímã, parafuso, cola."
             items={inputs.aggregates}
             suggestions={['Corrente de chaveiro', 'Ímã', 'Parafuso', 'Inserto']}
             onChange={(items) => set('aggregates', items)}
             stock={aggregateMaterials}
           />
           <LineItemsEditor
-            title="Acabamento e embalagem"
-            hint="Consumíveis de acabamento e expedição por peça."
-            items={inputs.finishing}
-            suggestions={['Primer', 'Tinta', 'Verniz', 'Caixa']}
-            onChange={(items) => set('finishing', items)}
+            title="Acabamento"
+            hint="Consumíveis de acabamento por peça: primer, tinta, verniz, lixa."
+            items={finishingItemsOf(inputs.finishing, 'finishing', aggregateMaterials)}
+            suggestions={['Primer', 'Tinta', 'Verniz', 'Lixa']}
+            onChange={(items) => setFinishing('finishing', items)}
             stock={aggregateMaterials}
+            section="finishing"
+          />
+          <LineItemsEditor
+            title="Embalagem"
+            hint="O que embala e identifica cada peça: caixa, plástico bolha, etiqueta."
+            items={finishingItemsOf(inputs.finishing, 'packaging', aggregateMaterials)}
+            suggestions={['Caixa', 'Etiqueta', 'Plástico bolha', 'Saco']}
+            onChange={(items) => setFinishing('packaging', items)}
+            stock={aggregateMaterials}
+            section="packaging"
           />
           <p className="calc-hint calc-stock-note">
             Itens do Estoque ficam com o nome travado e dão baixa ao concluir o job; o custo vem
@@ -1221,6 +1233,36 @@ export function PricingCalculator({
             Arredondar o preço para cima em múltiplos de R$ 0,50
           </label>
         </section>
+        {onEditDefaults && (
+          <div className="calc-defaults-bar">
+            <p>
+              {defaults
+                ? 'Custos de operação preenchidos com os seus padrões.'
+                : 'Custos de operação com os valores de fábrica.'}{' '}
+              Alterar um campo aqui vale só para este cálculo.
+            </p>
+            <div className="calc-defaults-actions">
+              <button
+                type="button"
+                className="tiny-btn"
+                title="Volta energia, máquina, hora homem, acabamento, taxas e margem aos padrões, sem mexer em peças, peso, tempo e material"
+                onClick={() =>
+                  setInputs((previous) =>
+                    applyPricingDefaults(
+                      previous,
+                      defaults ?? pickPricingDefaults(DEFAULT_PRICING_INPUTS),
+                    ),
+                  )
+                }
+              >
+                Aplicar padrões
+              </button>
+              <button type="button" className="tiny-btn" onClick={onEditDefaults}>
+                Editar padrões
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       <aside className="calc-summary" aria-label="Resumo da precificação">

@@ -1,40 +1,45 @@
-import { useEffect, useMemo, useState, type ChangeEvent, type DragEvent } from 'react'
-import type { BankImport, CashAccount, Partner, Supplier } from '../shared/types'
+import { Fragment, useEffect, useMemo, useState, type ChangeEvent, type DragEvent } from 'react'
+import type {
+  BankDuplicate,
+  BankImport,
+  BankLine,
+  CashAccount,
+  CashMovement,
+  Partner,
+  Supplier,
+} from '../shared/types'
 import {
   PROFILES,
   detectProfile,
   normalizeName,
   readStatementFile,
   type ParsedStatement,
-  type StatementLine,
   type Table,
 } from './bank-statement'
 import './bank-import.css'
 
-// Financeiro › Importar extrato. À esquerda: caixa, banco, arquivo e
-// conferência; à direita: o detalhamento de tudo que vai entrar no caixa,
-// com o vínculo de cliente/fornecedor por linha (e cadastro ali mesmo).
+// Financeiro › Conciliação. À esquerda: caixa, banco e arquivo do extrato; à
+// direita: as linhas do extrato, cada uma vinculada a lançamentos já baixados
+// no caixa. O extrato não mexe no saldo: quem mexe é a baixa da conta.
 
-type LineStatus = 'new' | 'imported' | 'similar' | 'invalid'
-type PreviewLine = {
-  key: string | null
-  status: LineStatus
-  similar?: { id: string; description: string; date: number }
+type Bill = {
+  id: string
+  type: 'in' | 'out'
+  title: string
+  amount: number
+  settle: (preset?: { accountId: string; date: number }) => void
 }
-type Row = StatementLine & {
-  status: LineStatus
-  similar?: PreviewLine['similar']
-  selected: boolean
-  party: string // "customer:<id>" | "supplier:<id>" | ""
-}
+type Filter = 'pending' | 'done' | 'all'
 
 type Props = {
   cashAccounts: CashAccount[]
   companies: Partner[]
   suppliers: Supplier[]
   categories: string[]
-  onImported: () => Promise<void> | void
-  onPartiesChanged: () => Promise<void> | void
+  movements: CashMovement[]
+  // Contas em aberto: não conciliam, mas a tela oferece a baixa quando o valor bate.
+  openBills: Bill[]
+  onChanged: () => Promise<void> | void
   onNotice: (message: string) => void
 }
 
@@ -63,11 +68,19 @@ const titleCase = (text: string) =>
     .replace(/\s+/g, ' ')
     .trim()
 
+const post = <T,>(url: string, body: unknown) =>
+  api<T>(url, { method: 'POST', body: JSON.stringify(body) })
+const cents = (value: number) => Math.round(value * 100)
+const signed = (movement: CashMovement) =>
+  movement.type === 'out' ? -movement.amount : movement.amount
+/** Quem está do outro lado: o nome lido do extrato ou, sem ele, a descrição. */
+const otherSide = (line: BankLine) => normalizeName(line.counterparty || line.description)
+
 type Party = { value: string; type: 'customer' | 'supplier'; id: string; name: string; norm: string }
 
 /** Sugere o cliente/fornecedor pelo nome da outra parte no extrato. */
-function suggestParty(line: StatementLine, parties: Party[]) {
-  const target = normalizeName(line.counterparty || line.description)
+function suggestParty(line: BankLine, parties: Party[]) {
+  const target = otherSide(line)
   if (target.length < 3) return ''
   const preferred = line.amount > 0 ? 'customer' : 'supplier'
   const matches = parties.filter(
@@ -84,13 +97,278 @@ function suggestParty(line: StatementLine, parties: Party[]) {
   return best?.value ?? ''
 }
 
+/** Linha aberta: escolher o lançamento baixado ou, sem conta nenhuma, criar uma. */
+function LinePanel({
+  line,
+  candidates,
+  siblings,
+  customers,
+  vendors,
+  busy,
+  onLink,
+  onSettle,
+  onCreateParty,
+}: {
+  line: BankLine
+  candidates: CashMovement[]
+  siblings: BankLine[]
+  customers: Party[]
+  vendors: Party[]
+  busy: boolean
+  onLink: (movementIds: string[]) => void
+  onSettle: (lines: BankLine[], party: string, category: string) => void
+  onCreateParty: (type: Party['type'], name: string) => Promise<string | null>
+}) {
+  const [picked, setPicked] = useState<string[]>([])
+  const [party, setParty] = useState(() => suggestParty(line, [...customers, ...vendors]))
+  const [category, setCategory] = useState(line.category ?? '')
+  const [withSiblings, setWithSiblings] = useState(false)
+  const [creating, setCreating] = useState(false)
+  const [newParty, setNewParty] = useState<{ type: Party['type']; name: string }>({
+    type: line.amount > 0 ? 'customer' : 'supplier',
+    name: titleCase(line.counterparty || line.description),
+  })
+  const sum = candidates
+    .filter((movement) => picked.includes(movement.id))
+    .reduce((total, movement) => total + signed(movement), 0)
+  const matches = picked.length > 0 && cents(sum) === cents(line.amount)
+  const targets = withSiblings ? [line, ...siblings] : [line]
+
+  async function createParty() {
+    const value = await onCreateParty(newParty.type, newParty.name.trim())
+    if (!value) return
+    setParty(value)
+    setCreating(false)
+  }
+
+  return (
+    <div className="bank-panel">
+      <div>
+        <h5>Vincular a lançamento já baixado neste caixa</h5>
+        {candidates.length ? (
+          <>
+            <ul className="bank-candidates">
+              {candidates.map((movement) => (
+                <li key={movement.id}>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={picked.includes(movement.id)}
+                      onChange={(event) =>
+                        setPicked((current) =>
+                          event.target.checked
+                            ? [...current, movement.id]
+                            : current.filter((id) => id !== movement.id),
+                        )
+                      }
+                    />
+                    <span>{movement.description}</span>
+                    <span>{day(movement.date)}</span>
+                    <strong>{brl(movement.amount)}</strong>
+                  </label>
+                </li>
+              ))}
+            </ul>
+            <div className="bank-panel-foot">
+              <button className="pay-btn" disabled={busy || !matches} onClick={() => onLink(picked)}>
+                Conciliar
+              </button>
+              <small>
+                Marcado {brl(Math.abs(sum))} de {brl(Math.abs(line.amount))}. A soma precisa bater.
+              </small>
+            </div>
+          </>
+        ) : (
+          <small>
+            Nenhuma {line.amount > 0 ? 'entrada baixada' : 'saída baixada'} livre neste caixa.
+          </small>
+        )}
+      </div>
+
+      <div>
+        <h5>
+          Não tem conta para isto? Criar a conta {line.amount > 0 ? 'a receber' : 'a pagar'}, baixar e
+          conciliar
+        </h5>
+        <div className="bank-panel-foot">
+          <div className="bank-party">
+            <select
+              aria-label="Cliente ou fornecedor"
+              value={party}
+              onChange={(event) => setParty(event.target.value)}
+            >
+              <option value="">Cliente / fornecedor</option>
+              <optgroup label="Clientes">
+                {customers.map((item) => (
+                  <option key={item.value} value={item.value}>
+                    {item.name}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="Fornecedores">
+                {vendors.map((item) => (
+                  <option key={item.value} value={item.value}>
+                    {item.name}
+                  </option>
+                ))}
+              </optgroup>
+            </select>
+            <button className="ghost bank-add" onClick={() => setCreating((open) => !open)}>
+              + Novo
+            </button>
+          </div>
+          <input
+            className="bank-cat"
+            aria-label="Categoria"
+            list="bank-import-categories"
+            value={category}
+            placeholder="Categoria"
+            onChange={(event) => setCategory(event.target.value)}
+          />
+          <button
+            className="pay-btn"
+            disabled={busy || !party}
+            onClick={() => onSettle(targets, party, category)}
+          >
+            Criar e baixar{targets.length > 1 ? ` ${targets.length}` : ''}
+          </button>
+          {siblings.length > 0 && (
+            <label>
+              <input
+                type="checkbox"
+                checked={withSiblings}
+                onChange={(event) => setWithSiblings(event.target.checked)}
+              />{' '}
+              Fazer igual nas outras {siblings.length} linhas parecidas sem lançamento
+            </label>
+          )}
+        </div>
+        {creating && (
+          <div className="bank-create-form">
+            <div className="segmented" role="tablist" aria-label="Tipo de cadastro">
+              {(['customer', 'supplier'] as const).map((type) => (
+                <button
+                  key={type}
+                  role="tab"
+                  aria-selected={newParty.type === type}
+                  className={newParty.type === type ? 'active' : undefined}
+                  onClick={() => setNewParty((current) => ({ ...current, type }))}
+                >
+                  {type === 'customer' ? 'Cliente' : 'Fornecedor'}
+                </button>
+              ))}
+            </div>
+            <input
+              autoFocus
+              value={newParty.name}
+              placeholder="Nome"
+              onChange={(event) => setNewParty((current) => ({ ...current, name: event.target.value }))}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') void createParty()
+                if (event.key === 'Escape') setCreating(false)
+              }}
+            />
+            <button
+              className="pay-btn"
+              disabled={busy || !newParty.name.trim()}
+              onClick={() => void createParty()}
+            >
+              Cadastrar
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/** Importação antiga criava o lançamento de novo quando ele já estava no caixa. */
+function Duplicates({
+  items,
+  busy,
+  onMerge,
+}: {
+  items: BankDuplicate[]
+  busy: boolean
+  onMerge: (lineIds: string[]) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [skipped, setSkipped] = useState<string[]>([])
+  const chosen = items.filter((item) => !skipped.includes(item.lineId))
+  const effect = chosen.reduce((sum, item) => sum - item.amount, 0)
+  return (
+    <div className="bank-duplicates">
+      <p>
+        <strong>{items.length} lançamento(s) parecem estar duas vezes neste caixa:</strong> um que já
+        existia e outro criado pela importação antiga do extrato. Confira os pares antes de juntar.
+      </p>
+      {open && (
+        <>
+          <ul>
+            {items.map((item) => (
+              <li key={item.lineId}>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={!skipped.includes(item.lineId)}
+                    onChange={(event) =>
+                      setSkipped((current) =>
+                        event.target.checked
+                          ? current.filter((id) => id !== item.lineId)
+                          : [...current, item.lineId],
+                      )
+                    }
+                  />
+                  <strong>{brl(item.amount)}</strong>
+                  <span>
+                    Fica: {item.keepDescription} ({day(item.keepDate)})
+                  </span>
+                  <span>
+                    Sai: {item.removeDescription} ({day(item.removeDate)})
+                  </span>
+                </label>
+              </li>
+            ))}
+          </ul>
+          <p>
+            Juntar {chosen.length} muda o saldo do caixa em {effect >= 0 ? '+' : '−'}
+            {brl(Math.abs(effect))}.
+          </p>
+        </>
+      )}
+      <div className="bank-panel-foot">
+        <button className="ghost" onClick={() => setOpen((value) => !value)}>
+          {open ? 'Fechar' : 'Ver os pares'}
+        </button>
+        {open && (
+          <button
+            className="pay-btn"
+            disabled={busy || !chosen.length}
+            onClick={() => {
+              if (
+                window.confirm(
+                  `Apagar do caixa ${chosen.length} lançamento(s) repetido(s)? Os originais ficam e são conciliados com o extrato.`,
+                )
+              )
+                onMerge(chosen.map((item) => item.lineId))
+            }}
+          >
+            Juntar {chosen.length} par(es)
+          </button>
+        )}
+      </div>
+    </div>
+  )
+}
+
 export function BankImportView({
   cashAccounts,
   companies,
   suppliers,
   categories,
-  onImported,
-  onPartiesChanged,
+  movements,
+  openBills,
+  onChanged,
   onNotice,
 }: Props) {
   const activeAccounts = cashAccounts.filter((account) => account.active)
@@ -100,27 +378,22 @@ export function BankImportView({
   const [fileName, setFileName] = useState('')
   const [fileHash, setFileHash] = useState('')
   const [parsed, setParsed] = useState<ParsedStatement | null>(null)
-  const [rows, setRows] = useState<Row[]>([])
-  const [previous, setPrevious] = useState<BankImport | null>(null)
   const [history, setHistory] = useState<BankImport[]>([])
+  const [lines, setLines] = useState<BankLine[]>([])
+  const [duplicates, setDuplicates] = useState<BankDuplicate[]>([])
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [dragging, setDragging] = useState(false)
-  const [creatingFor, setCreatingFor] = useState<string | null>(null)
-  const [newParty, setNewParty] = useState<{ type: 'customer' | 'supplier'; name: string }>({
-    type: 'customer',
-    name: '',
-  })
-  const [extraParties, setExtraParties] = useState<Party[]>([])
   const [confirmUndo, setConfirmUndo] = useState<string | null>(null)
-  const [filter, setFilter] = useState<'all' | 'in' | 'out' | 'pending'>('all')
+  const [filter, setFilter] = useState<Filter>('pending')
+  const [openLineId, setOpenLineId] = useState<string | null>(null)
 
   useEffect(() => {
     if (!accountId && activeAccounts[0]) setAccountId(activeAccounts[0].id)
   }, [accountId, activeAccounts])
 
-  const parties = useMemo(() => {
-    const list: Party[] = [
+  const parties = useMemo<Party[]>(
+    () => [
       ...companies.map((company) => ({
         value: `customer:${company.id}`,
         type: 'customer' as const,
@@ -135,102 +408,71 @@ export function BankImportView({
         name: supplier.name,
         norm: normalizeName(supplier.name),
       })),
-    ]
-    for (const extra of extraParties) if (!list.some((party) => party.value === extra.value)) list.push(extra)
-    return list
-  }, [companies, suppliers, extraParties])
+    ],
+    [companies, suppliers],
+  )
   const customers = parties.filter((party) => party.type === 'customer')
   const vendors = parties.filter((party) => party.type === 'supplier')
 
-  async function loadHistory(id = accountId) {
-    if (!id) return setHistory([])
-    try {
-      const body = await api<{ bank_imports: BankImport[] }>(
-        `/api/bank-imports?account_id=${encodeURIComponent(id)}`,
-      )
-      setHistory(body.bank_imports)
-      // O banco do caixa é o da última importação feita nele.
-      if (body.bank_imports[0] && !table) setProfileId(body.bank_imports[0].profile)
-    } catch {
-      setHistory([])
-    }
-  }
-
+  // Recarrega ao trocar de caixa e sempre que o caixa muda (baixa, estorno).
   useEffect(() => {
-    void loadHistory(accountId)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [accountId])
+    if (!accountId) return
+    let cancelled = false
+    const query = `account_id=${encodeURIComponent(accountId)}`
+    Promise.all([
+      api<{ bank_lines: BankLine[]; duplicates: BankDuplicate[] }>(`/api/bank-lines?${query}`),
+      api<{ bank_imports: BankImport[] }>(`/api/bank-imports?${query}`),
+    ])
+      .then(([state, imports]) => {
+        if (cancelled) return
+        setLines(state.bank_lines)
+        setDuplicates(state.duplicates)
+        setHistory(imports.bank_imports)
+      })
+      .catch((reason: unknown) => {
+        if (!cancelled) setError(reason instanceof Error ? reason.message : 'Falha ao ler o extrato.')
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [accountId, movements])
 
-  // Lê de novo quando muda o arquivo, o perfil ou o caixa.
+  // O banco do caixa é o do último extrato carregado nele.
+  const lastProfile = history[0]?.profile
+  useEffect(() => {
+    if (lastProfile && !table) setProfileId(lastProfile)
+  }, [lastProfile, table])
+
   useEffect(() => {
     if (!table) return
     const profile = PROFILES.find((item) => item.id === profileId)
     if (!profile) return
     const result = profile.parse(table)
     setParsed(result)
-    if (!result.lines.length) {
-      setRows([])
-      setError(
-        `Não encontrei lançamentos no formato "${profile.label}". Confira o banco escolhido ou o arquivo.`,
-      )
-      return
-    }
-    setError('')
-    if (!accountId) return
-    let cancelled = false
-    setBusy(true)
-    api<{ previous_import: BankImport | null; lines: PreviewLine[] }>('/api/bank-imports/preview', {
-      method: 'POST',
-      body: JSON.stringify({
-        cash_account_id: accountId,
-        file_hash: fileHash,
-        lines: result.lines.map((line) => ({ key: line.key, date: line.date, amount: line.amount })),
-      }),
-    })
-      .then((preview) => {
-        if (cancelled) return
-        setPrevious(preview.previous_import)
-        setRows(
-          result.lines.map((line, index) => {
-            const status = preview.lines[index]?.status ?? 'invalid'
-            return {
-              ...line,
-              status,
-              similar: preview.lines[index]?.similar,
-              selected: status === 'new',
-              party: suggestParty(line, parties),
-            }
-          }),
-        )
-      })
-      .catch((reason: unknown) => {
-        if (!cancelled) setError(reason instanceof Error ? reason.message : 'Falha na prévia.')
-      })
-      .finally(() => {
-        if (!cancelled) setBusy(false)
-      })
-    return () => {
-      cancelled = true
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [table, profileId, accountId, fileHash])
+    setError(
+      result.lines.length
+        ? ''
+        : `Não encontrei lançamentos no formato "${profile.label}". Confira o banco escolhido ou o arquivo.`,
+    )
+  }, [table, profileId])
 
   async function openFile(file: File | undefined) {
     if (!file) return
-    setError('')
-    setRows([])
-    setParsed(null)
-    setPrevious(null)
+    clearFile()
     try {
       const { table: next, hash } = await readStatementFile(file)
       const detected = detectProfile(next)
-      if (detected) setProfileId(detected)
+      if (detected) {
+        setProfileId(detected)
+        // O caixa com o nome do banco é o do extrato (ex.: arquivo do C6 no caixa "C6 Bank").
+        const bank = normalizeName(PROFILES.find((item) => item.id === detected)?.label ?? '')
+        const sameBank = activeAccounts.filter((item) => normalizeName(item.name).includes(bank))
+        if (sameBank.length === 1) setAccountId(sameBank[0].id)
+      }
       setFileName(file.name)
       setFileHash(hash)
       setTable(next)
     } catch (reason) {
-      setTable(null)
-      setFileName('')
       setError(reason instanceof Error ? reason.message : 'Não consegui ler o arquivo.')
     }
   }
@@ -238,144 +480,108 @@ export function BankImportView({
   function clearFile() {
     setTable(null)
     setParsed(null)
-    setRows([])
-    setPrevious(null)
     setFileName('')
     setFileHash('')
     setError('')
   }
 
-  const updateRow = (key: string, patch: Partial<Row>) =>
-    setRows((current) => current.map((row) => (row.key === key ? { ...row, ...patch } : row)))
-
-  /** Aplica a mesma escolha às linhas da mesma outra parte que ainda estão vazias. */
-  function applyToSiblings(source: Row, patch: Partial<Row>, field: 'party' | 'category') {
-    const target = normalizeName(source.counterparty)
-    setRows((current) =>
-      current.map((row) => {
-        if (row.key === source.key) return { ...row, ...patch }
-        if (target && normalizeName(row.counterparty) === target && !row[field])
-          return { ...row, ...patch }
-        return row
-      }),
-    )
+  /** Executa a ação, avisa e recarrega; devolve se deu certo. */
+  async function run(action: () => Promise<string>) {
+    if (busy) return false
+    setBusy(true)
+    setError('')
+    try {
+      const message = await action()
+      await onChanged()
+      onNotice(message)
+      return true
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Não foi possível concluir.')
+      return false
+    } finally {
+      setBusy(false)
+    }
   }
 
-  function startCreate(row: Row) {
-    setCreatingFor(row.key)
-    setNewParty({
-      type: row.amount > 0 ? 'customer' : 'supplier',
-      name: titleCase(row.counterparty || row.description),
+  async function loadStatement() {
+    if (!parsed) return
+    const done = await run(async () => {
+      const body = await post<{ imported: number; skipped: number }>('/api/bank-imports', {
+        cash_account_id: accountId,
+        profile: profileId,
+        file_name: fileName,
+        file_hash: fileHash,
+        lines: parsed.lines.map((line) => ({
+          key: line.key,
+          date: line.date,
+          amount: line.amount,
+          description: line.description,
+          counterparty: line.counterparty || null,
+          category: line.category || null,
+        })),
+      })
+      const known = body.skipped ? ` ${body.skipped} já estavam carregadas.` : ''
+      return `${body.imported} linha(s) nova(s) para conciliar.${known}`
     })
+    if (!done) return
+    clearFile()
+    setFilter('pending')
   }
 
-  async function createParty(row: Row) {
-    const name = newParty.name.trim()
-    if (!name) return
-    try {
-      setBusy(true)
-      let party: Party
-      if (newParty.type === 'customer') {
-        const body = await api<{ company: Partner }>('/api/companies', {
-          method: 'POST',
-          body: JSON.stringify({ name, description: 'Cadastrado na importação de extrato' }),
+  const reconcile = (links: { line_id: string; movement_ids: string[] }[]) =>
+    run(async () => {
+      const body = await post<{ reconciled: number }>('/api/bank-lines/reconcile', { links })
+      setOpenLineId(null)
+      return `${body.reconciled} linha(s) conciliada(s).`
+    })
+
+  const release = (line: BankLine) =>
+    run(async () => {
+      await post(`/api/bank-lines/${encodeURIComponent(line.id)}/unreconcile`, {})
+      return 'Conciliação desfeita. O lançamento continua no caixa.'
+    })
+
+  const settleNew = (targets: BankLine[], party: string, category: string) =>
+    run(async () => {
+      const [partyType, ...rest] = party.split(':')
+      const body = await post<{ settled: number }>('/api/bank-lines/settle', {
+        lines: targets.map((line) => ({
+          line_id: line.id,
+          party_type: partyType,
+          party_id: rest.join(':'),
+          category: category || null,
+        })),
+      })
+      setOpenLineId(null)
+      return `${body.settled} conta(s) criada(s), baixada(s) no caixa e conciliada(s).`
+    })
+
+  const merge = (lineIds: string[]) =>
+    run(async () => {
+      const body = await post<{ merged: number }>('/api/bank-lines/merge-duplicates', {
+        cash_account_id: accountId,
+        line_ids: lineIds,
+        confirmation: 'apagar',
+      })
+      return `${body.merged} lançamento(s) repetido(s) removido(s) do caixa.`
+    })
+
+  async function createParty(type: Party['type'], name: string) {
+    let value: string | null = null
+    await run(async () => {
+      if (type === 'customer') {
+        const body = await post<{ company: Partner }>('/api/companies', {
+          name,
+          description: 'Cadastrado na conciliação do extrato',
         })
-        party = {
-          value: `customer:${body.company.id}`,
-          type: 'customer',
-          id: body.company.id,
-          name: body.company.name,
-          norm: normalizeName(body.company.name),
-        }
+        value = `customer:${body.company.id}`
       } else {
-        const body = await api<{ supplier: Supplier }>('/api/suppliers', {
-          method: 'POST',
-          body: JSON.stringify({ name }),
-        })
-        party = {
-          value: `supplier:${body.supplier.id}`,
-          type: 'supplier',
-          id: body.supplier.id,
-          name: body.supplier.name,
-          norm: normalizeName(body.supplier.name),
-        }
+        const body = await post<{ supplier: Supplier }>('/api/suppliers', { name })
+        value = `supplier:${body.supplier.id}`
       }
-      setExtraParties((current) => [...current, party])
-      applyToSiblings(row, { party: party.value }, 'party')
-      setCreatingFor(null)
-      onNotice(`${party.type === 'customer' ? 'Cliente' : 'Fornecedor'} "${party.name}" cadastrado.`)
-      void onPartiesChanged()
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Não foi possível cadastrar.')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const selectable = rows.filter((row) => row.status === 'new' || row.status === 'similar')
-  const selected = rows.filter((row) => row.selected)
-  const missingParty = selected.filter((row) => !row.party)
-  const selectedIn = selected.filter((row) => row.amount > 0).reduce((sum, row) => sum + row.amount, 0)
-  const selectedOut = selected.filter((row) => row.amount < 0).reduce((sum, row) => sum - row.amount, 0)
-  const counts = {
-    new: rows.filter((row) => row.status === 'new').length,
-    imported: rows.filter((row) => row.status === 'imported').length,
-    similar: rows.filter((row) => row.status === 'similar').length,
-  }
-  const visibleRows = rows.filter((row) =>
-    filter === 'in'
-      ? row.amount > 0
-      : filter === 'out'
-        ? row.amount < 0
-        : filter === 'pending'
-          ? row.selected && !row.party
-          : true,
-  )
-  const account = cashAccounts.find((item) => item.id === accountId)
-  const profile = PROFILES.find((item) => item.id === profileId)
-
-  async function commit() {
-    if (!selected.length || missingParty.length || !parsed) return
-    try {
-      setBusy(true)
-      setError('')
-      const dates = parsed.lines.map((line) => line.date)
-      const body = await api<{ bank_import: BankImport; imported: number; skipped: number }>(
-        '/api/bank-imports',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            cash_account_id: accountId,
-            profile: profileId,
-            file_name: fileName,
-            file_hash: fileHash,
-            period_start: Math.min(...dates),
-            period_end: Math.max(...dates),
-            lines: selected.map((row) => {
-              const [partyType, ...rest] = row.party.split(':')
-              return {
-                key: row.key,
-                date: row.date,
-                amount: row.amount,
-                description: row.description,
-                category: row.category || null,
-                party_type: partyType,
-                party_id: rest.join(':'),
-              }
-            }),
-          }),
-        },
-      )
-      const parts = [`${body.imported} lançamento(s) importado(s) em "${account?.name ?? 'caixa'}"`]
-      if (body.skipped) parts.push(`${body.skipped} já existiam`)
-      onNotice(parts.join(' · '))
-      clearFile()
-      await Promise.all([onImported(), loadHistory()])
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Falha ao importar.')
-    } finally {
-      setBusy(false)
-    }
+      return `${type === 'customer' ? 'Cliente' : 'Fornecedor'} "${name}" cadastrado.`
+    })
+    return value
   }
 
   async function undo(item: BankImport) {
@@ -384,19 +590,16 @@ export function BankImportView({
       window.setTimeout(() => setConfirmUndo((current) => (current === item.id ? null : current)), 5000)
       return
     }
-    try {
-      setBusy(true)
-      setConfirmUndo(null)
-      const body = await api<{ removed: number }>(`/api/bank-imports/${encodeURIComponent(item.id)}`, {
-        method: 'DELETE',
-      })
-      onNotice(`Importação desfeita: ${body.removed} lançamento(s) removido(s) do caixa.`)
-      await Promise.all([onImported(), loadHistory()])
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Não foi possível desfazer.')
-    } finally {
-      setBusy(false)
-    }
+    setConfirmUndo(null)
+    await run(async () => {
+      const body = await api<{ lines: number; removed: number }>(
+        `/api/bank-imports/${encodeURIComponent(item.id)}`,
+        { method: 'DELETE' },
+      )
+      return body.removed
+        ? `Extrato removido, com ${body.removed} lançamento(s) que ele tinha criado no caixa.`
+        : `Extrato removido (${body.lines} linha(s)). O caixa não mudou.`
+    })
   }
 
   function onDrop(event: DragEvent<HTMLLabelElement>) {
@@ -408,19 +611,49 @@ export function BankImportView({
   if (!activeAccounts.length)
     return (
       <div className="list-empty">
-        <p>Crie um caixa em Financeiro › Contas antes de importar extratos.</p>
+        <p>Crie um caixa em Financeiro › Contas antes de conciliar extratos.</p>
       </div>
+    )
+
+  const profile = PROFILES.find((item) => item.id === profileId)
+  const movementById = new Map(movements.map((movement) => [movement.id, movement]))
+  const free = movements.filter(
+    (movement) => movement.cashAccountId === accountId && !movement.bankLineId,
+  )
+  const pending = lines.filter((line) => !line.movementIds.length)
+  const suggested = pending.filter((line) => line.suggestedMovementId)
+  const visibleLines = filter === 'all' ? lines : filter === 'pending' ? pending : lines.filter((line) => line.movementIds.length)
+  const billFor = (line: BankLine) =>
+    openBills.find(
+      (bill) => bill.type === (line.amount > 0 ? 'in' : 'out') && cents(bill.amount) === cents(Math.abs(line.amount)),
+    )
+  const candidatesFor = (line: BankLine) =>
+    free
+      .filter((movement) => (movement.type === 'in') === line.amount > 0)
+      .sort(
+        (a, b) =>
+          Math.abs(cents(signed(a) - line.amount)) - Math.abs(cents(signed(b) - line.amount)) ||
+          Math.abs(a.date - line.date) - Math.abs(b.date - line.date),
+      )
+  const siblingsOf = (line: BankLine) =>
+    pending.filter(
+      (other) =>
+        other.id !== line.id &&
+        !other.suggestedMovementId &&
+        !billFor(other) &&
+        other.amount > 0 === line.amount > 0 &&
+        otherSide(other) === otherSide(line),
     )
 
   return (
     <div className="board bank-import">
       <section className="list-panel bank-import-setup" aria-label="Arquivo do extrato">
         <div className="list-head">
-          <h3>Importar extrato</h3>
+          <h3>Extrato do banco</h3>
         </div>
 
         <label className="field">
-          <span>Caixa que recebe os lançamentos</span>
+          <span>Caixa a conciliar</span>
           <select value={accountId} onChange={(event) => setAccountId(event.target.value)}>
             {activeAccounts.map((item) => (
               <option key={item.id} value={item.id}>
@@ -515,16 +748,15 @@ export function BankImportView({
           </div>
         )}
 
-        {previous && (
-          <p className="bank-warn">
-            Este mesmo arquivo já foi importado em {day(previous.createdAt)} ({previous.importedCount}{' '}
-            lançamento(s)). Linhas que já entraram ficam bloqueadas.
-          </p>
+        {parsed && parsed.lines.length > 0 && (
+          <button className="pay-btn bank-load" disabled={busy} onClick={() => void loadStatement()}>
+            Carregar {parsed.lines.length} linha(s) para conciliar
+          </button>
         )}
         {error && <p className="bank-error">{error}</p>}
 
         <div className="bank-history">
-          <h4>Importações neste caixa</h4>
+          <h4>Extratos carregados neste caixa</h4>
           {history.length ? (
             <ul>
               {history.map((item) => (
@@ -532,7 +764,7 @@ export function BankImportView({
                   <span title={item.fileName ?? undefined}>
                     <strong>{item.fileName || PROFILES.find((p) => p.id === item.profile)?.label}</strong>
                     <small>
-                      {day(item.periodStart)} a {day(item.periodEnd)} · {item.importedCount} lanç. ·{' '}
+                      {day(item.periodStart)} a {day(item.periodEnd)} · {item.importedCount} linha(s) ·{' '}
                       <em className="pos">+{brl(item.totalIn)}</em> <em className="neg">−{brl(item.totalOut)}</em>
                     </small>
                   </span>
@@ -541,37 +773,41 @@ export function BankImportView({
                     disabled={busy}
                     onClick={() => void undo(item)}
                   >
-                    {confirmUndo === item.id ? 'Confirmar' : 'Desfazer'}
+                    {confirmUndo !== item.id
+                      ? 'Desfazer'
+                      : item.createdMovements
+                        ? `Apagar ${item.createdMovements} do caixa`
+                        : 'Confirmar'}
                   </button>
                 </li>
               ))}
             </ul>
           ) : (
-            <p className="bank-hint">Nenhum extrato importado ainda.</p>
+            <p className="bank-hint">Nenhum extrato carregado ainda.</p>
           )}
         </div>
       </section>
 
-      <section className="detail bank-import-detail" aria-label="Detalhamento do que será importado">
+      <section className="detail bank-import-detail" aria-label="Linhas do extrato">
         <div className="detail-head">
           <div>
-            <small className="kicker">Detalhamento</small>
-            <h3>{rows.length ? 'O que vai entrar no caixa' : 'Nada para importar ainda'}</h3>
-            {rows.length > 0 && (
-              <p className="bank-counts">
-                {counts.new} nova(s) · {counts.similar} parecida(s) com lançamento manual ·{' '}
-                {counts.imported} já importada(s)
-              </p>
-            )}
+            <small className="kicker">Conciliação</small>
+            <h3>
+              {!lines.length
+                ? 'Nenhum extrato carregado'
+                : pending.length
+                  ? `${pending.length} linha(s) do extrato para conciliar`
+                  : 'Extrato todo conciliado'}
+            </h3>
+            <p className="bank-counts">Só concilia com lançamento já baixado no caixa.</p>
           </div>
-          {rows.length > 0 && (
-            <div className="segmented" role="tablist" aria-label="Filtro do detalhamento">
+          {lines.length > 0 && (
+            <div className="segmented" role="tablist" aria-label="Filtro das linhas">
               {(
                 [
+                  ['pending', `Pendentes (${pending.length})`],
+                  ['done', `Conciliadas (${lines.length - pending.length})`],
                   ['all', 'Todas'],
-                  ['in', 'Entradas'],
-                  ['out', 'Saídas'],
-                  ['pending', `Sem vínculo (${missingParty.length})`],
                 ] as const
               ).map(([value, label]) => (
                 <button
@@ -588,11 +824,16 @@ export function BankImportView({
           )}
         </div>
 
-        {rows.length === 0 ? (
+        {duplicates.length > 0 && (
+          <Duplicates key={accountId} items={duplicates} busy={busy} onMerge={(ids) => void merge(ids)} />
+        )}
+
+        {visibleLines.length === 0 ? (
           <div className="empty-detail">
             <p>
-              Escolha o caixa e o arquivo do extrato. Antes de gravar, cada linha aparece aqui para você
-              conferir, escolher o cliente ou fornecedor (ou cadastrar um novo) e a categoria.
+              {lines.length
+                ? 'Nenhuma linha neste filtro.'
+                : 'Escolha o caixa e o arquivo do extrato. As linhas aparecem aqui para vincular aos lançamentos baixados; o saldo do caixa não muda.'}
             </p>
           </div>
         ) : (
@@ -600,157 +841,113 @@ export function BankImportView({
             <table className="bank-table">
               <thead>
                 <tr>
-                  <th>
-                    <input
-                      type="checkbox"
-                      aria-label="Selecionar todas"
-                      checked={selectable.length > 0 && selectable.every((row) => row.selected)}
-                      onChange={(event) =>
-                        setRows((current) =>
-                          current.map((row) =>
-                            row.status === 'new' || row.status === 'similar'
-                              ? { ...row, selected: event.target.checked }
-                              : row,
-                          ),
-                        )
-                      }
-                    />
-                  </th>
                   <th>Data</th>
-                  <th>Descrição</th>
-                  <th>Cliente / fornecedor</th>
-                  <th>Categoria</th>
+                  <th>Extrato</th>
                   <th className="num">Valor</th>
+                  <th>Lançamento no caixa</th>
+                  <th />
                 </tr>
               </thead>
               <tbody>
-                {visibleRows.map((row) => {
-                  const locked = row.status === 'imported' || row.status === 'invalid'
-                  return [
-                    <tr key={row.key} className={`${locked ? 'locked' : ''} ${row.selected ? 'on' : ''}`}>
-                      <td>
-                        <input
-                          type="checkbox"
-                          aria-label="Importar esta linha"
-                          disabled={locked}
-                          checked={row.selected}
-                          onChange={(event) => updateRow(row.key, { selected: event.target.checked })}
-                        />
-                      </td>
-                      <td className="nowrap">{day(row.date)}</td>
-                      <td>
-                        <strong className="bank-desc">{row.description}</strong>
-                        {row.status === 'imported' && <span className="pill paid">Já importada</span>}
-                        {row.status === 'similar' && row.similar && (
-                          <span className="pill overdue" title="Marque para importar mesmo assim">
-                            Parecida com “{row.similar.description}” de {day(row.similar.date)}
-                          </span>
-                        )}
-                        {row.status === 'invalid' && <span className="pill overdue">Linha inválida</span>}
-                      </td>
-                      <td>
-                        {!locked && (
-                          <div className="bank-party">
-                            <select
-                              value={row.party}
-                              className={row.selected && !row.party ? 'missing' : undefined}
-                              onChange={(event) =>
-                                applyToSiblings(row, { party: event.target.value }, 'party')
-                              }
-                            >
-                              <option value="">— escolher —</option>
-                              <optgroup label="Clientes">
-                                {customers.map((party) => (
-                                  <option key={party.value} value={party.value}>
-                                    {party.name}
-                                  </option>
-                                ))}
-                              </optgroup>
-                              <optgroup label="Fornecedores">
-                                {vendors.map((party) => (
-                                  <option key={party.value} value={party.value}>
-                                    {party.name}
-                                  </option>
-                                ))}
-                              </optgroup>
-                            </select>
-                            <button
-                              className="ghost bank-add"
-                              title="Cadastrar cliente ou fornecedor"
-                              onClick={() => startCreate(row)}
-                            >
-                              + Novo
-                            </button>
-                          </div>
-                        )}
-                      </td>
-                      <td>
-                        {!locked && (
-                          <input
-                            className="bank-cat"
-                            list="bank-import-categories"
-                            value={row.category}
-                            placeholder="Categoria"
-                            onChange={(event) => updateRow(row.key, { category: event.target.value })}
-                            onBlur={(event) =>
-                              applyToSiblings(row, { category: event.target.value }, 'category')
-                            }
-                          />
-                        )}
-                      </td>
-                      <td className={`num nowrap ${row.amount > 0 ? 'pos' : 'neg'}`}>
-                        {row.amount > 0 ? '+' : '−'}
-                        {brl(Math.abs(row.amount))}
-                      </td>
-                    </tr>,
-                    creatingFor === row.key && (
-                      <tr key={`${row.key}-new`} className="bank-create">
-                        <td />
-                        <td colSpan={5}>
-                          <div className="bank-create-form">
-                            <div className="segmented" role="tablist" aria-label="Tipo de cadastro">
-                              {(['customer', 'supplier'] as const).map((type) => (
+                {visibleLines.map((line) => {
+                  const done = line.movementIds.length > 0
+                  const match = line.suggestedMovementId
+                    ? movementById.get(line.suggestedMovementId)
+                    : undefined
+                  const bill = done || match ? undefined : billFor(line)
+                  const open = openLineId === line.id && !done
+                  return (
+                    <Fragment key={line.id}>
+                      <tr className={open ? 'on' : undefined}>
+                        <td className="nowrap">{day(line.date)}</td>
+                        <td>
+                          <strong className="bank-desc">{line.description}</strong>
+                        </td>
+                        <td className={`num nowrap ${line.amount > 0 ? 'pos' : 'neg'}`}>
+                          {line.amount > 0 ? '+' : '−'}
+                          {brl(Math.abs(line.amount))}
+                        </td>
+                        <td className="bank-match">
+                          {done ? (
+                            line.movementIds.map((id) => (
+                              <span key={id}>
+                                {movementById.get(id)?.description ?? 'Lançamento'}
+                                <small>conciliado · {day(movementById.get(id)?.date ?? null)}</small>
+                              </span>
+                            ))
+                          ) : match ? (
+                            <span>
+                              {match.description}
+                              <small>sugestão · baixado em {day(match.date)}</small>
+                            </span>
+                          ) : bill ? (
+                            <span>
+                              {bill.title}
+                              <small>em aberto neste valor: dê baixa para conciliar</small>
+                            </span>
+                          ) : (
+                            <small>nenhum lançamento baixado com este valor</small>
+                          )}
+                        </td>
+                        <td>
+                          <div className="bank-actions">
+                            {done ? (
+                              <button className="ghost" disabled={busy} onClick={() => void release(line)}>
+                                Desfazer
+                              </button>
+                            ) : (
+                              <>
+                                {match && (
+                                  <button
+                                    className="pay-btn"
+                                    disabled={busy}
+                                    onClick={() =>
+                                      void reconcile([{ line_id: line.id, movement_ids: [match.id] }])
+                                    }
+                                  >
+                                    Conciliar
+                                  </button>
+                                )}
+                                {bill && (
+                                  <button
+                                    className="pay-btn"
+                                    disabled={busy}
+                                    onClick={() => bill.settle({ accountId, date: line.date })}
+                                  >
+                                    Dar baixa
+                                  </button>
+                                )}
                                 <button
-                                  key={type}
-                                  role="tab"
-                                  aria-selected={newParty.type === type}
-                                  className={newParty.type === type ? 'active' : undefined}
-                                  onClick={() => setNewParty((current) => ({ ...current, type }))}
+                                  className="ghost"
+                                  aria-expanded={open}
+                                  onClick={() => setOpenLineId(open ? null : line.id)}
                                 >
-                                  {type === 'customer' ? 'Cliente' : 'Fornecedor'}
+                                  {open ? 'Fechar' : 'Escolher'}
                                 </button>
-                              ))}
-                            </div>
-                            <input
-                              autoFocus
-                              value={newParty.name}
-                              placeholder="Nome"
-                              onChange={(event) =>
-                                setNewParty((current) => ({ ...current, name: event.target.value }))
-                              }
-                              onKeyDown={(event) => {
-                                if (event.key === 'Enter') void createParty(row)
-                                if (event.key === 'Escape') setCreatingFor(null)
-                              }}
-                            />
-                            <button
-                              className="pay-btn"
-                              disabled={busy || !newParty.name.trim()}
-                              onClick={() => void createParty(row)}
-                            >
-                              Cadastrar e vincular
-                            </button>
-                            <button className="ghost" onClick={() => setCreatingFor(null)}>
-                              Cancelar
-                            </button>
+                              </>
+                            )}
                           </div>
-                          <small className="bank-hint">
-                            Linhas com o mesmo nome no extrato e ainda sem vínculo recebem o novo cadastro também.
-                          </small>
                         </td>
                       </tr>
-                    ),
-                  ]
+                      {open && (
+                        <tr className="bank-create">
+                          <td colSpan={5}>
+                            <LinePanel
+                              line={line}
+                              candidates={candidatesFor(line)}
+                              siblings={siblingsOf(line)}
+                              customers={customers}
+                              vendors={vendors}
+                              busy={busy}
+                              onLink={(ids) => void reconcile([{ line_id: line.id, movement_ids: ids }])}
+                              onSettle={(targets, party, category) => void settleNew(targets, party, category)}
+                              onCreateParty={createParty}
+                            />
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
+                  )
                 })}
               </tbody>
             </table>
@@ -762,32 +959,32 @@ export function BankImportView({
           </div>
         )}
 
-        {rows.length > 0 && (
+        {suggested.length > 0 && (
           <div className="detail-foot">
             <div className="foot-values">
               <span>
-                <small>Selecionadas</small>
-                <strong>{selected.length}</strong>
+                <small>Com sugestão</small>
+                <strong>{suggested.length}</strong>
               </span>
               <span>
-                <small>Entradas</small>
-                <strong className="pos">{brl(selectedIn)}</strong>
-              </span>
-              <span>
-                <small>Saídas</small>
-                <strong className="neg">{brl(selectedOut)}</strong>
+                <small>Sem lançamento</small>
+                <strong>{pending.length - suggested.length}</strong>
               </span>
             </div>
             <div className="foot-actions">
-              {missingParty.length > 0 && (
-                <small className="bank-error">{missingParty.length} linha(s) sem cliente/fornecedor</small>
-              )}
               <button
                 className="pay-btn"
-                disabled={busy || !selected.length || missingParty.length > 0}
-                onClick={() => void commit()}
+                disabled={busy}
+                onClick={() =>
+                  void reconcile(
+                    suggested.map((line) => ({
+                      line_id: line.id,
+                      movement_ids: [line.suggestedMovementId as string],
+                    })),
+                  )
+                }
               >
-                Importar {selected.length} lançamento(s)
+                Conciliar {suggested.length} sugestão(ões)
               </button>
             </div>
           </div>

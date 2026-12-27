@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import datetime
 
 import pytest
@@ -48,6 +49,21 @@ def create_movement(client, account_id, company_id, **overrides):
     }
     payload.update(overrides)
     return client.post("/api/cash-movements", json=payload)
+
+
+def direct_movement(tmp_path, movement_id, account_id, company_id, amount=100):
+    """Lançamento antigo, de antes de tudo nascer de fatura (sem conta vinculada)."""
+    conn = sqlite3.connect(tmp_path / "test.db")
+    owner = conn.execute("SELECT owner_sub FROM cash_accounts LIMIT 1").fetchone()[0]
+    conn.execute(
+        "INSERT INTO cash_movements (id, owner_sub, cash_account_id, type, amount, description,"
+        " party_type, party_id, date, created_at, updated_at)"
+        " VALUES (?, ?, ?, 'in', ?, 'Antigo', 'customer', ?, 1763318400000, 0, 0)",
+        (movement_id, owner, account_id, amount, company_id),
+    )
+    conn.commit()
+    conn.close()
+    return movement_id
 
 
 def test_health_and_session(client):
@@ -159,8 +175,8 @@ def test_list_movements_by_account(client, account, company):
     assert len(client.get("/api/cash-movements").json()["cash_movements"]) == 2
 
 
-def test_update_movement(client, account, company):
-    movement = create_movement(client, account["id"], company["id"]).json()["cash_movement"]
+def test_update_movement(client, account, company, tmp_path):
+    movement = {"id": direct_movement(tmp_path, "m1", account["id"], company["id"])}
     response = client.patch(
         f"/api/cash-movements/{movement['id']}",
         json={
@@ -182,8 +198,8 @@ def test_update_movement(client, account, company):
     assert client.patch("/api/cash-movements/nao-existe", json={"type": "in"}).status_code == 400
 
 
-def test_delete_movement_requires_confirmation(client, account, company):
-    movement = create_movement(client, account["id"], company["id"]).json()["cash_movement"]
+def test_delete_movement_requires_confirmation(client, account, company, tmp_path):
+    movement = {"id": direct_movement(tmp_path, "m1", account["id"], company["id"])}
     assert client.request("DELETE", f"/api/cash-movements/{movement['id']}", json={}).status_code == 400
     assert (
         client.request(

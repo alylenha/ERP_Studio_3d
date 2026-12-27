@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse
 
 from ..auth import current_user
 from ..db import db_dep
+from ..reconcile import LOCKED_MESSAGE, is_reconciled
 from ._common import company_ref, json_body, num, text
 
 router = APIRouter()
@@ -39,6 +40,9 @@ def map_invoice(row: sqlite3.Row) -> dict:
         "number": row["number"],
         "companyId": row["company_id"],
         "partnerId": row["company_id"],
+        "supplierId": row["supplier_id"],
+        "description": row["description"],
+        "category": row["category"],
         "subtotal": row["subtotal"],
         "taxRate": row["tax_rate"],
         "total": row["total"],
@@ -189,7 +193,7 @@ def _installment_count(conn: sqlite3.Connection, owner: str, invoice_id: str) ->
 
 
 INVOICE_COLUMNS = (
-    "id, number, company_id, subtotal, tax_rate, total, status, "
+    "id, number, company_id, supplier_id, description, category, subtotal, tax_rate, total, status, "
     "issue_date, due_date, paid_date, created_at, updated_at"
 )
 
@@ -296,6 +300,11 @@ async def create_invoice(
         "SELECT 1 FROM companies WHERE id = ? AND owner_sub = ?", (company_id, user["sub"])
     ).fetchone() is None:
         return _error("Selecione um cliente cadastrado.")
+    status = str(body.get("status") or "unpaid").strip().lower()
+    if status in PAID_STATUSES | {"partial"}:
+        return _error(
+            "A fatura nasce em aberto. Crie a conta a receber e depois dê baixa no caixa.", 409
+        )
     now = _now()
     invoice_id = str(uuid.uuid4())
     items = _normalize_invoice_items(body.get("items"))
@@ -311,8 +320,6 @@ async def create_invoice(
     schedule: list[dict] = []
     plan = body.get("installments")
     if isinstance(plan, dict):
-        if str(body.get("status") or "").lower() in PAID_STATUSES and num(plan.get("count"), 1) != 1:
-            return _error("Uma fatura já paga não pode ser parcelada. Crie como não paga e baixe a entrada.")
         try:
             schedule = build_schedule(
                 total, plan, body.get("issue_date") or now
@@ -326,7 +333,7 @@ async def create_invoice(
         "subtotal": subtotal,
         "tax_rate": tax_rate,
         "total": total,
-        "status": body.get("status") or "draft",
+        "status": status,
         "issue_date": body.get("issue_date") or now,
         "due_date": schedule[0]["due_date"] if schedule else body.get("due_date"),
     }
@@ -374,6 +381,9 @@ async def create_invoice(
                 "number": invoice["number"],
                 "companyId": invoice["company_id"],
                 "partnerId": invoice["company_id"],
+                "supplierId": None,
+                "description": None,
+                "category": None,
                 "subtotal": invoice["subtotal"],
                 "taxRate": invoice["tax_rate"],
                 "total": invoice["total"],
@@ -452,11 +462,12 @@ async def update_invoice(
         else:
             dates[key] = current[key]
     conn.execute(
-        "UPDATE invoices SET number = ?, company_id = ?, subtotal = ?, tax_rate = ?, total = ?, "
+        "UPDATE invoices SET number = ?, company_id = ?, supplier_id = ?, subtotal = ?, tax_rate = ?, total = ?, "
         "status = ?, issue_date = ?, due_date = ?, updated_at = ? WHERE id = ? AND owner_sub = ?",
         (
             number,
             company_id,
+            None if company_id else current["supplier_id"],
             amounts["subtotal"],
             amounts["tax_rate"],
             amounts["total"],
@@ -832,12 +843,13 @@ def settle(
     when: int | None = None,
     installment_id: Any = None,
     amount: Any = None,
+    movement_id: str | None = None,
 ) -> dict | JSONResponse:
     """Registra um recebimento (total ou parcial) e devolve {movement_id, settlement_id}."""
     if not account_id:
         return _error("Selecione um caixa para baixar a fatura.")
     invoice = conn.execute(
-        "SELECT id, number, company_id, total, status FROM invoices WHERE id = ? AND owner_sub = ?",
+        "SELECT id, number, company_id, supplier_id, description, category, total, status FROM invoices WHERE id = ? AND owner_sub = ?",
         (invoice_id, owner),
     ).fetchone()
     if invoice is None:
@@ -851,8 +863,11 @@ def settle(
         "SELECT id FROM cash_accounts WHERE id = ? AND owner_sub = ?", (account_id, owner)
     ).fetchone() is None:
         return _error("Caixa não encontrado.")
+    party_type = "supplier" if invoice["supplier_id"] else "customer"
+    party_id = invoice["supplier_id"] or invoice["company_id"]
+    party_table = "suppliers" if party_type == "supplier" else "companies"
     if conn.execute(
-        "SELECT id FROM companies WHERE id = ? AND owner_sub = ?", (invoice["company_id"], owner)
+        f"SELECT id FROM {party_table} WHERE id = ? AND owner_sub = ?", (party_id, owner)
     ).fetchone() is None:
         return _error(
             "A fatura não está vinculada a um cliente cadastrado. Edite a fatura antes de baixar."
@@ -887,9 +902,9 @@ def settle(
 
     now = _now()
     stamp = int(when) if isinstance(when, (int, float)) else now
-    movement_id = str(uuid.uuid4())
+    movement_id = movement_id or str(uuid.uuid4())
     settlement_id = str(uuid.uuid4())
-    description = f"Baixa da fatura #{invoice['number']}"
+    description = invoice["description"] or f"Baixa da fatura #{invoice['number']}"
     if installment is not None:
         label = "entrada" if installment["is_down_payment"] else "parcela"
         description += f" ({label} {installment['seq']}/{_installment_count(conn, owner, invoice_id)})"
@@ -906,9 +921,9 @@ def settle(
             "in",
             value,
             description,
-            "Recebimento de fatura",
-            "customer",
-            invoice["company_id"],
+            invoice["category"] or "Recebimento de fatura",
+            party_type,
+            party_id,
             stamp,
             now,
             now,
@@ -991,6 +1006,8 @@ async def reverse_invoice(
         ).fetchone()
     if settlement is None:
         return _error("Esta fatura não possui baixa vinculada a um caixa.", 409)
+    if is_reconciled(conn, owner, settlement["cash_movement_id"]):
+        return _error(LOCKED_MESSAGE, 409)
 
     conn.execute(
         "DELETE FROM cash_movements WHERE id = ? AND owner_sub = ?",

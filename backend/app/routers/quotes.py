@@ -15,7 +15,7 @@ from ._common import confirmed, error, json_body, new_id, now_ms, num, text
 from ..component_usage import copy_product_components
 from ..filament_usage import material_label
 from ..job_changes import is_cancelled
-from ..kits import production_parts
+from ..kits import job_product, production_parts
 from .finished_stock import check_quote_reservations, consume_for_invoice
 from .jobs import copy_product_checklist, remove_job
 
@@ -247,11 +247,7 @@ def open_production_card(
     for name, description, pieces, sell_price, product_id in works:
         product = None
         if product_id:
-            product = conn.execute(
-                "SELECT id, material_id, weight_g, print_hours, cost_price FROM products "
-                "WHERE id = ? AND owner_sub = ?",
-                (product_id, owner),
-            ).fetchone()
+            product = job_product(conn, owner, product_id)
             if product is None:
                 product_id = None
         material_id = product["material_id"] if product is not None else None
@@ -773,9 +769,9 @@ async def delete_quote(
 
 
 def invoice_from_quote(
-    conn: sqlite3.Connection, owner: str, quote_id: str, *, finalize: bool, status: str = "draft"
+    conn: sqlite3.Connection, owner: str, quote_id: str, *, finalize: bool
 ) -> dict | JSONResponse:
-    """Cria a fatura do orçamento (itens copiados).
+    """Cria a fatura do orçamento (itens copiados), como conta a receber em aberto.
 
     finalize=True é o "Faturar" (o card vai para Finalizado). O sinal cria a fatura
     sem mexer na fase do CRM: faturar não fecha o pedido.
@@ -826,7 +822,7 @@ def invoice_from_quote(
             quote["company_id"],
             subtotal,
             subtotal,
-            status,
+            "unpaid",
             now,
             owner,
             now,
@@ -908,7 +904,7 @@ async def quote_deposit(
     rest_count = num(body.get("rest_count"), 1)
     if rest_count is None or rest_count != int(rest_count) or rest_count < 1:
         return error("O restante precisa de pelo menos 1 parcela.")
-    created = invoice_from_quote(conn, owner, quote_id, finalize=False, status="unpaid")
+    created = invoice_from_quote(conn, owner, quote_id, finalize=False)
     if isinstance(created, JSONResponse):
         return created
     try:

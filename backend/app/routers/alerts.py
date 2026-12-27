@@ -209,8 +209,10 @@ def stock_alerts(conn: sqlite3.Connection, owner: str, now: int) -> list[dict]:
 def _receivables(conn: sqlite3.Connection, owner: str) -> list[dict]:
     """Valores em aberto a receber: parcela por parcela quando há parcelamento."""
     invoices = conn.execute(
-        "SELECT i.id, i.number, i.total, i.status, i.due_date, c.name AS customer "
-        "FROM invoices i LEFT JOIN companies c ON c.id = i.company_id AND c.owner_sub = i.owner_sub "
+        "SELECT i.id, i.number, i.total, i.status, i.due_date, "
+        "COALESCE(c.name, s.name) AS customer FROM invoices i "
+        "LEFT JOIN companies c ON c.id = i.company_id AND c.owner_sub = i.owner_sub "
+        "LEFT JOIN suppliers s ON s.id = i.supplier_id AND s.owner_sub = i.owner_sub "
         "WHERE i.owner_sub = ?",
         (owner,),
     ).fetchall()
@@ -293,7 +295,8 @@ def finance_alerts(conn: sqlite3.Connection, owner: str, now: int) -> list[dict]
         )
 
     payables = conn.execute(
-        "SELECT p.description, p.amount, p.due_date, s.name AS supplier FROM payables p "
+        "SELECT p.description, p.amount, p.due_date, COALESCE(s.name, c.name) AS supplier FROM payables p "
+        "LEFT JOIN companies c ON c.id = p.company_id AND c.owner_sub = p.owner_sub "
         "LEFT JOIN suppliers s ON s.id = p.supplier_id AND s.owner_sub = p.owner_sub "
         "WHERE p.owner_sub = ? AND p.status = 'open' AND p.due_date IS NOT NULL "
         "ORDER BY p.due_date",

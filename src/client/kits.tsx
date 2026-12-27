@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
-import type { KitItem, Product } from '../shared/types'
+import type { KitExtra, KitItem, Material, Product } from '../shared/types'
 import { numberText, toNumber } from './number'
+import { finishingItemsOf, lineItemCost, LineItemsEditor, replaceFinishingItems } from './pricing'
 import './kits.css'
 
 // Kits: produto pai formado por outros produtos do catálogo. O kit guarda o
@@ -11,6 +12,7 @@ export type KitImpact = {
   kitId: string
   name: string
   manualPrice: boolean
+  extrasCost: number
   costBefore: number
   costAfter: number
   sellBefore: number
@@ -40,6 +42,8 @@ export type KitPayload = {
   items: { product_id: string; quantity: number }[]
   /** null = o kit acompanha a soma dos produtos. */
   sell_price: number | null
+  aggregates: KitExtra[]
+  finishing: KitExtra[]
 }
 
 const brl = (value: number) =>
@@ -48,6 +52,11 @@ const brl = (value: number) =>
   )
 const pct = (value: number) => `${value.toFixed(1).replace('.', ',')}%`
 const cents = (value: number) => Math.round(value * 100)
+
+const extrasOf = (product: Product | null) => [
+  ...(product?.kit?.aggregates ?? []),
+  ...(product?.kit?.finishing ?? []),
+]
 
 function Change({ from, to }: { from: number; to: number }) {
   if (cents(from) === cents(to)) return <>{brl(to)}</>
@@ -85,12 +94,16 @@ export function KitComposition({
   const kit = product.kit
   if (!kit) return null
   const stale = kit.items.filter((item) => item.stale)
+  const extras = extrasOf(product)
   const difference = product.sellPrice - kit.suggestedPrice
   return (
     <div className="version-block">
       <div className="calc-lines-head">
         <span>Produtos do kit</span>
-        <em>{kit.items.length} produto(s)</em>
+        <em>
+          {kit.items.length} produto(s)
+          {extras.length > 0 && ` · ${extras.length} agregado(s)`}
+        </em>
       </div>
       {stale.length > 0 && (
         <div className="kit-alert" role="status">
@@ -137,9 +150,22 @@ export function KitComposition({
                 <td>{brl(item.sellPrice * item.quantity)}</td>
               </tr>
             ))}
+            {extras.map((item) => (
+              <tr key={item.id}>
+                <td>
+                  {item.name}
+                  <small> · {item.materialId ? 'agregado' : 'agregado livre, sem baixa no Estoque'}</small>
+                </td>
+                <td>
+                  {numberText(item.quantity)} {item.unit ?? ''}
+                </td>
+                <td>{brl(lineItemCost(item))}</td>
+                <td>{brl(lineItemCost(item))}</td>
+              </tr>
+            ))}
             <tr className="compare-total">
-              <td>Soma dos produtos</td>
-              <td>{kit.items.reduce((sum, item) => sum + item.quantity, 0)}</td>
+              <td>{extras.length ? 'Soma dos produtos e agregados' : 'Soma dos produtos'}</td>
+              <td />
               <td>{brl(product.costPrice)}</td>
               <td>{brl(kit.suggestedPrice)}</td>
             </tr>
@@ -148,11 +174,11 @@ export function KitComposition({
       </div>
       <p className="calc-hint">
         {kit.manualPrice === null
-          ? 'O preço do kit acompanha a soma dos produtos.'
+          ? 'O preço do kit acompanha a soma.'
           : `Preço específico: ${brl(product.sellPrice)}` +
             (cents(difference) === 0
-              ? ', igual à soma dos produtos.'
-              : `, ${brl(Math.abs(difference))} ${difference < 0 ? 'abaixo' : 'acima'} da soma dos produtos.`)}
+              ? ', igual à soma.'
+              : `, ${brl(Math.abs(difference))} ${difference < 0 ? 'abaixo' : 'acima'} da soma.`)}
       </p>
     </div>
   )
@@ -200,6 +226,13 @@ export function KitImpactModal({
                       </td>
                     </tr>
                   ))}
+                  {kit.extrasCost > 0 && (
+                    <tr>
+                      <td>Agregados do kit</td>
+                      <td>{brl(kit.extrasCost)}</td>
+                      <td>{brl(kit.extrasCost)}</td>
+                    </tr>
+                  )}
                 </tbody>
                 <tfoot>
                   <tr>
@@ -216,7 +249,7 @@ export function KitImpactModal({
             </div>
             {kit.manualPrice && (
               <p className="modal-hint">
-                Este kit tem preço específico, que não muda. A soma dos produtos passa a{' '}
+                Este kit tem preço específico, que não muda. A soma passa a{' '}
                 {brl(kit.suggestedAfter)}.
               </p>
             )}
@@ -249,11 +282,14 @@ type Line = { key: number; productId: string; quantity: string }
 export function KitEditorModal({
   product,
   products,
+  stock,
   onClose,
   onSave,
 }: {
   product: Product | null
   products: Product[]
+  /** Itens agregados do Estoque. */
+  stock: Material[]
   onClose: () => void
   onSave: (payload: KitPayload) => Promise<void>
 }) {
@@ -276,6 +312,8 @@ export function KitEditorModal({
   )
   const [specific, setSpecific] = useState(kit ? kit.manualPrice !== null : false)
   const [price, setPrice] = useState(kit?.manualPrice ? numberText(kit.manualPrice) : '')
+  const [aggregates, setAggregates] = useState<KitExtra[]>(kit?.aggregates ?? [])
+  const [finishing, setFinishing] = useState<KitExtra[]>(kit?.finishing ?? [])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
@@ -296,8 +334,10 @@ export function KitEditorModal({
       sell: value && valid ? value.sellPrice * quantity : 0,
     }
   })
-  const cost = rows.reduce((sum, row) => sum + row.cost, 0)
-  const suggested = rows.reduce((sum, row) => sum + row.sell, 0)
+  const extras = [...aggregates, ...finishing]
+  const extrasCost = extras.reduce((sum, item) => sum + lineItemCost(item), 0)
+  const cost = rows.reduce((sum, row) => sum + row.cost, 0) + extrasCost
+  const suggested = rows.reduce((sum, row) => sum + row.sell, 0) + extrasCost
   const sell = specific ? toNumber(price) : suggested
   const difference = sell - suggested
 
@@ -311,8 +351,10 @@ export function KitEditorModal({
     if (!name.trim()) return setError('Informe o nome do kit.')
     if (filled.some((row) => !row.valid))
       return setError('A quantidade de cada produto precisa ser um número inteiro maior que zero.')
-    if (filled.reduce((sum, row) => sum + row.quantity, 0) < 2)
-      return setError('Um kit precisa de pelo menos duas peças.')
+    if (filled.reduce((sum, row) => sum + row.quantity, 0) < (extras.length ? 1 : 2))
+      return setError('Um kit precisa de pelo menos duas peças, ou de um produto com agregados.')
+    if (extras.some((item) => !item.name.trim() || !(item.quantity > 0)))
+      return setError('Cada agregado precisa de nome e de quantidade maior que zero.')
     if (specific && !(sell > 0)) return setError('Informe o preço específico do kit.')
     setBusy(true)
     setError('')
@@ -324,6 +366,8 @@ export function KitEditorModal({
         version_label: label.trim(),
         items: filled.map((row) => ({ product_id: row.line.productId, quantity: row.quantity })),
         sell_price: specific ? sell : null,
+        aggregates,
+        finishing,
       })
       onClose()
     } catch (reason) {
@@ -420,11 +464,46 @@ export function KitEditorModal({
           </p>
         )}
 
+        <div className="kit-extras">
+          <LineItemsEditor
+            title="Insumos agregados"
+            hint="O que junta ou completa o kit: cordão, argola, ímã, fita."
+            items={aggregates}
+            suggestions={['Cordão', 'Argola', 'Fita']}
+            onChange={setAggregates}
+            stock={stock}
+            unitLabel="kit"
+          />
+          <LineItemsEditor
+            title="Acabamento"
+            hint="Consumíveis usados no kit montado: cola, verniz, tinta."
+            items={finishingItemsOf(finishing, 'finishing', stock)}
+            suggestions={['Verniz', 'Tinta']}
+            onChange={(items) => setFinishing(replaceFinishingItems(finishing, 'finishing', stock, items))}
+            stock={stock}
+            section="finishing"
+            unitLabel="kit"
+          />
+          <LineItemsEditor
+            title="Embalagem"
+            hint="O que embala o kit inteiro: caixa, etiqueta, plástico bolha."
+            items={finishingItemsOf(finishing, 'packaging', stock)}
+            suggestions={['Caixa', 'Etiqueta', 'Saco']}
+            onChange={(items) => setFinishing(replaceFinishingItems(finishing, 'packaging', stock, items))}
+            stock={stock}
+            section="packaging"
+            unitLabel="kit"
+          />
+          <p className="modal-hint">
+            Coloque aqui só o que é do kit. O que já está na ficha de cada produto entra no custo dele.
+          </p>
+        </div>
+
         <fieldset className="kit-price">
           <legend>Preço de venda do kit</legend>
           <label>
             <input type="radio" name="kit-price" checked={!specific} onChange={() => setSpecific(false)} />
-            Usar a soma dos produtos: <strong>{brl(suggested)}</strong>
+            Usar a soma: <strong>{brl(suggested)}</strong>
           </label>
           <label>
             <input

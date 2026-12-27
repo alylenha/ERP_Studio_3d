@@ -34,6 +34,7 @@ from .routers import (
     ai,
     alerts,
     bank_imports,
+    campaigns,
     cash,
     crm,
     extras,
@@ -340,6 +341,7 @@ app.include_router(quality.router)
 app.include_router(photos.router)
 app.include_router(product_files.router)
 app.include_router(kits.router)
+app.include_router(campaigns.router)
 app.include_router(ai.router)
 app.include_router(alerts.router)
 app.include_router(whatsapp.router)

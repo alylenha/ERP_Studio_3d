@@ -42,6 +42,10 @@ export type Invoice = {
   id: string
   number: string
   partnerId: string | null
+  // Conta a receber de fornecedor (reembolso, rendimento); aí partnerId é nulo.
+  supplierId: string | null
+  description: string | null
+  category: string | null
   subtotal: number
   taxRate: number
   total: number
@@ -232,6 +236,8 @@ export type CashMovement = {
   partyType: 'customer' | 'supplier'
   partyId: string
   date: number
+  // Linha do extrato que confirma o lançamento (conciliado).
+  bankLineId: string | null
   createdAt: number
   updatedAt: number
 }
@@ -249,6 +255,29 @@ export type BankImport = {
   totalIn: number
   totalOut: number
   createdAt: number
+  // Importação antiga: lançamentos que ela criou direto no caixa.
+  createdMovements: number
+}
+export type BankLine = {
+  id: string
+  bankImportId: string | null
+  date: number
+  amount: number
+  description: string
+  counterparty: string | null
+  category: string | null
+  movementIds: string[]
+  suggestedMovementId: string | null
+}
+export type BankDuplicate = {
+  lineId: string
+  amount: number
+  removeId: string
+  removeDescription: string
+  removeDate: number
+  keepId: string
+  keepDescription: string
+  keepDate: number
 }
 export type RecurringInvoice = {
   id: string
@@ -344,7 +373,9 @@ export type Payable = {
   amount: number
   category: string | null
   supplierId: string | null
+  companyId: string | null
   supplierName: string | null
+  reconciled: boolean
   dueDate: number | null
   status: PayableStatus
   paidAt: number | null
@@ -356,36 +387,12 @@ export type Payable = {
   createdAt: number
   updatedAt: number
 }
-export type ProductionLot = {
-  id: string
-  code: string
-  name: string
-  quantityPieces: number
-  pieceWeightG: number
-  status: string
-  notes: string | null
-  ownerSub: string
-  createdAt: number
-  updatedAt: number
-}
-export type ProductionLotMaterial = {
-  id: string
-  productionLotId: string
-  materialLotId: string
-  materialId: string | null
-  quantity: number
-  unitCost: number
-  total: number
-  ownerSub: string
-  createdAt: number
-}
 export type Product = {
   id: string
   name: string
   sku: string | null
   description: string | null
   materialId: string | null
-  productionLotId: string | null
   weightG: number
   printHours: number
   costPrice: number
@@ -422,8 +429,32 @@ export type ProductKit = {
   suggestedPrice: number
   stale: boolean
   items: KitItem[]
+  /** Agregados do próprio kit, como na calculadora. */
+  aggregates: KitExtra[]
+  finishing: KitExtra[]
+}
+export type KitExtra = {
+  id: string
+  name: string
+  quantity: number
+  unitCost: number
+  materialId?: string
+  unit?: string
+  discountPct?: number
+  group?: 'packaging'
 }
 export type TechLink = { label: string; url: string }
+/** Separa os produtos por época ou tema; veja backend/app/campaigns.py. */
+export type ProductCampaign = {
+  id: string
+  name: string
+  /** Produto cadastrado enquanto ela é a atual já entra nela. */
+  current: boolean
+  productIds: string[]
+  createdAt: number
+  updatedAt: number
+}
+
 export type ProductVersion = {
   id: string
   productId: string
@@ -435,7 +466,6 @@ export type ProductVersion = {
   costPrice: number
   sellPrice: number
   marginPct: number
-  productionLotId: string | null
   ownerSub: string
   createdAt: number
   /** Retrato do produto nesta versão. */

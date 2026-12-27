@@ -215,3 +215,10 @@
     align-items: flex-start;
   }
 }
+
+.kit-extras {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 16px;
+}

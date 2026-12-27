@@ -7,7 +7,9 @@ import {
   PricingCalculator,
   TimeField,
   applyPricingDefaults,
+  finishingItemsOf,
   pickPricingDefaults,
+  replaceFinishingItems,
   type PricingInputs,
 } from './pricing'
 
@@ -260,11 +262,22 @@ function PricingDefaultsEditor({
         <section className="calc-card">
           <h3>Acabamento e embalagem</h3>
           <LineItemsEditor
-            title="Itens padrão por peça"
+            title="Acabamento por peça"
             hint="Consumíveis que entram em quase todo pedido. Insumos agregados do Estoque continuam sendo escolhidos em cada cálculo."
-            items={form.finishing}
-            suggestions={['Primer', 'Tinta', 'Verniz', 'Caixa']}
-            onChange={(items) => set('finishing', items)}
+            items={finishingItemsOf(form.finishing, 'finishing', [])}
+            suggestions={['Primer', 'Tinta', 'Verniz', 'Lixa']}
+            onChange={(items) =>
+              set('finishing', replaceFinishingItems(form.finishing, 'finishing', [], items))
+            }
+          />
+          <LineItemsEditor
+            title="Embalagem por peça"
+            hint="Caixa, etiqueta e o que mais acompanha quase toda peça enviada."
+            items={finishingItemsOf(form.finishing, 'packaging', [])}
+            suggestions={['Caixa', 'Etiqueta', 'Plástico bolha', 'Saco']}
+            onChange={(items) =>
+              set('finishing', replaceFinishingItems(form.finishing, 'packaging', [], items))
+            }
           />
         </section>
 
@@ -352,11 +365,11 @@ function PricingDefaultsEditor({
 
         <div className="calc-tiles">
           <span>
-            <small>Acabamento + embalagem / peça</small>
+            <small>Mão de obra de acabamento + embalagem / peça</small>
             <strong>{brl(preview.laborPerPiece)}</strong>
           </span>
           <span>
-            <small>Acabamento / peça</small>
+            <small>Itens de acabamento e embalagem / peça</small>
             <strong>{brl(preview.finishing)}</strong>
           </span>
           <span>

@@ -122,7 +122,11 @@ def sanitize(raw: Any) -> tuple[dict | None, str | None]:
                 return None, "Custo de item de acabamento inválido."
             if not name and unit_cost == 0:
                 continue
-            items.append({"name": name, "quantity": quantity, "unitCost": unit_cost})
+            item = {"name": name, "quantity": quantity, "unitCost": unit_cost}
+            # Sem grupo, o item é de Acabamento.
+            if entry.get("group") == "packaging":
+                item["group"] = "packaging"
+            items.append(item)
         value["finishing"] = items
 
     return value, None

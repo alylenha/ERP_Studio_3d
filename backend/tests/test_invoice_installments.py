@@ -87,8 +87,10 @@ def test_invalid_plans(client, company, plan):
     assert new_invoice(client, company, 1000, plan).status_code == 400
 
 
-def test_paid_invoice_cannot_be_split(client, company):
-    assert new_invoice(client, company, 1000, {"count": 2}, status="paid").status_code == 400
+def test_invoice_cannot_be_born_paid(client, company):
+    """Pago só pela baixa no caixa."""
+    assert new_invoice(client, company, 1000, status="paid").status_code == 409
+    assert new_invoice(client, company, 1000, {"count": 2}, status="paid").status_code == 409
 
 
 def test_settle_each_installment_then_reverse(client, company, account):

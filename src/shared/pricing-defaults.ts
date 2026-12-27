@@ -42,7 +42,13 @@ export const PRICING_DEFAULT_NUMBER_KEYS = Object.keys(
 export const MAX_DEFAULT_FINISHING_ITEMS = 20
 export const MAX_DEFAULT_ITEM_NAME = 80
 
-export type PricingDefaultItem = { name: string; quantity: number; unitCost: number }
+export type PricingDefaultItem = {
+  name: string
+  quantity: number
+  unitCost: number
+  /** Item da lista Embalagem. Sem grupo, é Acabamento. */
+  group?: 'packaging'
+}
 
 export type PricingDefaults = Partial<Record<PricingDefaultNumberKey, number>> & {
   roundPrice?: boolean
@@ -126,7 +132,12 @@ export function sanitizePricingDefaults(
         return { ok: false, error: 'Custo de item de acabamento inválido.' }
       // Linha em branco do formulário: não vale a pena guardar.
       if (!name && unitCost === 0) continue
-      items.push({ name, quantity, unitCost })
+      items.push({
+        name,
+        quantity,
+        unitCost,
+        ...(item.group === 'packaging' ? { group: 'packaging' as const } : {}),
+      })
     }
     value.finishing = items
   }

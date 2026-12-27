@@ -131,7 +131,8 @@ export function JobEditModal({
     const product = products.find((item) => item.id === next.productId)
     const unitSell = productChanged && product ? product.sellPrice : job.sellPrice / startQuantity
     const result = { ...next, sellPrice: String(round(unitSell * quantity)) }
-    if (product) {
+    // O job de montagem do kit só tem agregados: escala o que ele já tem.
+    if (product && !product.isKit) {
       result.filamentUsed = String(round(product.weightG * quantity))
       result.printTime = String(Math.round(product.printHours * 60 * quantity))
       result.costPrice = String(round(product.costPrice * quantity))

@@ -180,6 +180,7 @@ async def update_company(
 COMPANY_LINKS = (
     ("quotes", "company_id = ?", "orçamentos"),
     ("invoices", "company_id = ?", "faturas"),
+    ("payables", "company_id = ?", "contas a pagar"),
     ("recurring_invoices", "company_id = ?", "faturas recorrentes"),
     ("print_jobs", "company_id = ?", "jobs"),
     ("cash_movements", "party_type = 'customer' AND party_id = ?", "lançamentos de caixa"),
@@ -188,6 +189,7 @@ COMPANY_LINKS = (
 SUPPLIER_LINKS = (
     ("material_lots", "supplier_id = ?", "compras"),
     ("payables", "supplier_id = ?", "contas a pagar"),
+    ("invoices", "supplier_id = ?", "contas a receber"),
     ("cash_movements", "party_type = 'supplier' AND party_id = ?", "lançamentos de caixa"),
 )
 

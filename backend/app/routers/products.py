@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
 from ..auth import current_user
+from ..campaigns import join_current_campaign
 from ..component_usage import sync_product_components
 from ..db import db_dep
 from ..kits import (
@@ -29,14 +30,14 @@ from ._common import confirmed, error, json_body, json_or, new_id, now_ms, num, 
 router = APIRouter()
 
 PRODUCT_SELECT = (
-    "SELECT id, name, sku, description, material_id, production_lot_id, weight_g, print_hours, "
+    "SELECT id, name, sku, description, material_id, weight_g, print_hours, "
     "cost_price, sell_price, margin_pct, current_version, cost_breakdown, active, created_at, "
     "updated_at, is_kit FROM products"
 )
 
 VERSION_COLUMNS = (
     "id, product_id, version, label, notes, inputs, cost_breakdown, cost_price, sell_price, "
-    "margin_pct, production_lot_id, created_at, name, sku, description, tech_links, tech_notes"
+    "margin_pct, created_at, name, sku, description, tech_links, tech_notes"
 )
 
 MAX_LINKS = 20
@@ -61,7 +62,6 @@ def map_product(row: sqlite3.Row, kit: dict | None = None) -> dict:
         "sku": row["sku"],
         "description": row["description"],
         "materialId": row["material_id"],
-        "productionLotId": row["production_lot_id"],
         "weightG": row["weight_g"],
         "printHours": row["print_hours"],
         "costPrice": row["cost_price"],
@@ -103,7 +103,6 @@ def map_version(row: sqlite3.Row) -> dict:
         "costPrice": row["cost_price"],
         "sellPrice": row["sell_price"],
         "marginPct": row["margin_pct"],
-        "productionLotId": row["production_lot_id"],
         "createdAt": row["created_at"],
         "name": row["name"],
         "sku": row["sku"],
@@ -166,7 +165,11 @@ def list_products(conn: sqlite3.Connection = Depends(db_dep, scope="function"), 
         (user["sub"],),
     ).fetchall()
     kits = kits_payload(conn, user["sub"])
-    return {"products": [map_product(row, kits.get(row["id"])) for row in rows]}
+    # kitExtras: diz à tela que este servidor já grava agregados no kit.
+    return {
+        "products": [map_product(row, kits.get(row["id"])) for row in rows],
+        "kitExtras": True,
+    }
 
 
 @router.post("/api/products")
@@ -189,7 +192,6 @@ async def create_product(
     sku = sku[:40] if sku else None
     description = text(body.get("description"))
     material_id = text(body.get("material_id"))
-    production_lot_id = text(body.get("production_lot_id"))
     weight_g = num(body.get("weight_g"), 0.0) or 0.0
     print_hours = num(body.get("print_hours"), 0.0) or 0.0
     cost_price = num(body.get("cost_price"), 0.0) or 0.0
@@ -203,9 +205,9 @@ async def create_product(
     version_notes = text(body.get("version_notes"))
     conn.execute(
         "INSERT INTO products (id, owner_sub, name, sku, description, material_id, "
-        "production_lot_id, weight_g, print_hours, cost_price, sell_price, margin_pct, "
+        "weight_g, print_hours, cost_price, sell_price, margin_pct, "
         "current_version, cost_breakdown, active, created_at, updated_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 1, ?, ?)",
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 1, ?, ?)",
         (
             product_id,
             owner,
@@ -213,7 +215,6 @@ async def create_product(
             sku,
             description,
             material_id,
-            production_lot_id,
             weight_g,
             print_hours,
             cost_price,
@@ -226,8 +227,8 @@ async def create_product(
     )
     conn.execute(
         "INSERT INTO product_versions (id, owner_sub, product_id, version, label, notes, inputs, "
-        "cost_breakdown, cost_price, sell_price, margin_pct, production_lot_id, created_at, "
-        "name, sku, description) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "cost_breakdown, cost_price, sell_price, margin_pct, created_at, "
+        "name, sku, description) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             version_id,
             owner,
@@ -239,7 +240,6 @@ async def create_product(
             cost_price,
             sell_price,
             margin_pct,
-            production_lot_id,
             now,
             name,
             sku,
@@ -247,6 +247,7 @@ async def create_product(
         ),
     )
     sync_product_components(conn, owner, product_id, inputs, now)
+    join_current_campaign(conn, owner, product_id, now)
     return JSONResponse(
         {
             "product": {
@@ -255,7 +256,6 @@ async def create_product(
                 "sku": sku,
                 "description": description,
                 "materialId": material_id,
-                "productionLotId": production_lot_id,
                 "weightG": weight_g,
                 "printHours": print_hours,
                 "costPrice": cost_price,
@@ -472,6 +472,10 @@ async def delete_product(
         "DELETE FROM product_components WHERE product_id = ? AND owner_sub = ?",
         (product_id, owner),
     )
+    conn.execute(
+        "DELETE FROM product_campaign_items WHERE product_id = ? AND owner_sub = ?",
+        (product_id, owner),
+    )
     delete_product_photos(conn, owner, product_id)
     delete_product_files(conn, owner, product_id)
     conn.execute("DELETE FROM products WHERE id = ? AND owner_sub = ?", (product_id, owner))
@@ -570,7 +574,6 @@ async def create_product_version(
         return error("Peso, horas, custo e preço não podem ser negativos.")
     inputs = json_or(body.get("inputs"), {})
     breakdown = json_or(body.get("cost_breakdown"), [])
-    production_lot_id = text(body.get("production_lot_id"))
     label = text(body.get("version_label"))
     version_notes = text(body.get("version_notes"))
     kit_action = body.get("kit_action")
@@ -581,9 +584,9 @@ async def create_product_version(
     version_id = new_id()
     conn.execute(
         "INSERT INTO product_versions (id, owner_sub, product_id, version, label, notes, inputs, "
-        "cost_breakdown, cost_price, sell_price, margin_pct, production_lot_id, created_at, "
+        "cost_breakdown, cost_price, sell_price, margin_pct, created_at, "
         "name, sku, description, tech_links, tech_notes) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             version_id,
             owner,
@@ -596,7 +599,6 @@ async def create_product_version(
             cost_price,
             sell_price,
             margin_pct,
-            production_lot_id,
             now,
             name,
             sku,
@@ -609,7 +611,7 @@ async def create_product_version(
     # A nova versão já passa a ser o preço usado por jobs e orçamentos.
     conn.execute(
         "UPDATE products SET name = ?, sku = ?, description = ?, weight_g = ?, print_hours = ?, cost_price = ?, sell_price = ?, "
-        "margin_pct = ?, current_version = ?, cost_breakdown = ?, production_lot_id = ?, "
+        "margin_pct = ?, current_version = ?, cost_breakdown = ?, "
         "material_id = ?, updated_at = ? WHERE id = ? AND owner_sub = ?",
         (
             name,
@@ -622,7 +624,6 @@ async def create_product_version(
             margin_pct,
             next_version,
             breakdown,
-            production_lot_id,
             text(body.get("material_id")) if "material_id" in body else product["material_id"],
             now,
             product_id,
@@ -695,7 +696,7 @@ async def activate_product_version(
     identity = version if version["name"] else product
     conn.execute(
         "UPDATE products SET cost_price = ?, sell_price = ?, margin_pct = ?, "
-        "current_version = ?, cost_breakdown = ?, production_lot_id = ?, weight_g = ?, "
+        "current_version = ?, cost_breakdown = ?, weight_g = ?, "
         "print_hours = ?, material_id = ?, name = ?, sku = ?, description = ?, updated_at = ? WHERE id = ? AND owner_sub = ?",
         (
             version["cost_price"],
@@ -703,7 +704,6 @@ async def activate_product_version(
             version["margin_pct"],
             version["version"],
             version["cost_breakdown"],
-            version["production_lot_id"],
             specs["weight_g"],
             specs["print_hours"],
             specs["material_id"],
