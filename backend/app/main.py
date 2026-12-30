@@ -27,12 +27,14 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .auth import current_user
+from .cloud import on_railway
 from .db import get_db
 from . import mercadolivre as ml_core
 from .secret_box import encrypt_legacy_ai_keys
 from .routers import (
     ai,
     alerts,
+    backup,
     bank_imports,
     campaigns,
     cash,
@@ -135,6 +137,20 @@ def _auth_failed(address: str) -> None:
     _auth_failures.setdefault(address, []).append(time.monotonic())
 
 
+def _client_address(request: Request) -> str:
+    """Endereço de quem acessa, para contar as senhas erradas.
+
+    No Railway toda conexão chega pelo proxy deles, que sobrescreve X-Real-IP
+    com o endereço verdadeiro. Fora de lá o header é ignorado: qualquer um
+    poderia inventá-lo para escapar do bloqueio.
+    """
+    if on_railway():
+        real = request.headers.get("x-real-ip", "").strip()
+        if real:
+            return real
+    return request.client.host if request.client else "?"
+
+
 def _unauthorized() -> JSONResponse:
     return JSONResponse(
         {"error": "Autenticação necessária."},
@@ -158,7 +174,7 @@ async def require_password(request: Request, call_next):
     if not expected or request.url.path == "/api/health":
         return await call_next(request)
 
-    address = request.client.host if request.client else "?"
+    address = _client_address(request)
     wait = _auth_wait(address)
     if wait:
         return JSONResponse(
@@ -323,6 +339,7 @@ def session():
 
 
 app.include_router(crm.router)
+app.include_router(backup.router)
 app.include_router(cash.router)
 app.include_router(bank_imports.router)
 app.include_router(invoices.router)

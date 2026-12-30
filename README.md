@@ -54,6 +54,26 @@ python run.py --reload
 
 ---
 
+## Colocar online no Railway
+
+O `Dockerfile` e o `railway.json` levam o ERP para o Railway. Lá ele só sobe com
+senha de pelo menos 14 caracteres e com um volume; no PC nada muda.
+
+- **Variáveis do serviço:** `APP_AUTH_USER` e `APP_AUTH_PASSWORD`. `APP_DB` já aponta
+  para `/data/app.db`, então o volume deve ser montado em `/data`.
+- **Publicar:** dois cliques em `scripts/railway/PUBLICAR.bat`. Serve para a primeira vez
+  e para versões novas (sem o assistente: `railway up` na raiz). O `.gitignore` e o
+  `.dockerignore` deixam banco, `.env` e backups de fora.
+- **Levar os dados do PC:** envie `app.db`, `secret.key`, `product-photos` e
+  `product-files` para `/data/importar` e, por último, um arquivo `PRONTO`.
+  Reinicie o serviço: os dados anteriores vão para `/data/backups/pre-importacao-<data>`.
+- **Backup:** `https://<endereço>/api/backup/download` baixa banco, fotos e anexos.
+  O `secret.key` não vai junto; guarde a cópia do PC.
+
+Use um só banco oficial. Lançar no PC e na nuvem cria dois históricos diferentes.
+
+---
+
 ## Colocar online na máquina local
 
 O modo "online" é o mesmo processo de produção servindo a interface buildada,

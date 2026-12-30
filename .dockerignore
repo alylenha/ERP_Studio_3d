@@ -1,0 +1,17 @@
+# Só entra na imagem o que está liberado aqui: banco, .env e backups nunca vão.
+*
+!package.json
+!package-lock.json
+!index.html
+!vite.config.ts
+!tsconfig.json
+!app.config.json
+!run.py
+!src
+!scripts/postbuild.mjs
+!backend/requirements.txt
+!backend/app
+**/__pycache__
+**/*.db
+**/*.key
+**/.env*

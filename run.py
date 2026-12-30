@@ -78,7 +78,8 @@ def load_config() -> dict:
 
 CONFIG = load_config()
 DEFAULT_HOST = os.environ.get("APP_HOST") or CONFIG["host"]
-DEFAULT_PORT = int(os.environ.get("APP_PORT") or CONFIG["port"])
+# PORT é a porta que a nuvem (Railway) escolhe para o contêiner.
+DEFAULT_PORT = int(os.environ.get("APP_PORT") or os.environ.get("PORT") or CONFIG["port"])
 
 
 def relaunch_with_venv() -> None:
@@ -337,6 +338,23 @@ def print_urls(host: str, port: int) -> None:
     print("  Ctrl+C para encerrar.\n")
 
 
+def prepare_cloud() -> None:
+    """No Railway, recusa subir sem senha ou sem volume e importa dados enviados."""
+    from app import cloud
+
+    if not cloud.on_railway():
+        return
+    found = cloud.problems()
+    if found:
+        fail("o ERP não sobe na nuvem assim:\n  - " + "\n  - ".join(found))
+    try:
+        kept = cloud.import_pending()
+    except (OSError, ValueError) as reason:
+        fail(f"a importação dos dados falhou: {reason}")
+    if kept:
+        print(f"  dados importados; os anteriores ficaram em {kept}.")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Sobe o backend FastAPI e serve a interface.")
     parser.add_argument("--host", default=DEFAULT_HOST, help=f"endereço de escuta (padrão {DEFAULT_HOST})")
@@ -383,6 +401,7 @@ def main() -> None:
     if not args.no_stop:
         stop_previous_server(args.port, force=args.force)
     check_port(args.host, args.port)
+    prepare_cloud()
 
     os.chdir(ROOT)
     import uvicorn
