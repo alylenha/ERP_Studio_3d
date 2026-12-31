@@ -40,3 +40,20 @@ export function localDate(value: Date | number = new Date()): string {
   const pad = (part: number) => String(part).padStart(2, '0')
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
 }
+
+const finite = (value: number) => (Number.isFinite(value) ? value : 0)
+const QTY = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 3 })
+
+/** Quantidade para leitura: "5.721,6", sem o resto do ponto flutuante. */
+export const qty = (value: number) => QTY.format(finite(value))
+
+/** Número para leitura com casas fixas: decimal(45, 1) = "45,0". */
+export const decimal = (value: number, digits: number) =>
+  new Intl.NumberFormat('pt-BR', {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  }).format(finite(value))
+
+/** "1 fatura vencida", "3 faturas vencidas". */
+export const plural = (count: number, one: string, many: string) =>
+  `${qty(count)} ${count === 1 ? one : many}`

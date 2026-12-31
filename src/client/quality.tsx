@@ -8,6 +8,9 @@ import {
   type Nonconformance,
   type QualitySummary,
 } from '../shared/quality'
+import { Overlay } from './overlay'
+import { decimal } from './number'
+import { availableStock } from './stats'
 
 // Registro de não conformidades (falhas de impressão FDM) e indicadores.
 // Segue a skill fdm-qualidade-falhas: defeito/fase/decisão em listas fixas,
@@ -33,7 +36,7 @@ async function call<T>(url: string, init?: RequestInit): Promise<T> {
   return body
 }
 
-const pct = (value: number | null) => (value === null ? '—' : `${(value * 100).toFixed(1)}%`)
+const pct = (value: number | null) => (value === null ? '—' : `${decimal(value * 100, 1)}%`)
 const dateLabel = (ms: number) => new Date(ms).toLocaleDateString('pt-BR')
 
 type Tone = 'good' | 'warn' | 'bad' | 'none'
@@ -84,7 +87,7 @@ const emptyForm = (jobId: string | null, jobs: PrintJob[]): FormState => {
     quantityAffected: '1',
     gramsLost: '',
     hoursLost: '',
-    printer: '',
+    printer: job?.printer ?? '',
     slicerProfile: '',
     details: '',
     rootCause: '',
@@ -270,11 +273,11 @@ export function QualityPanel({
         <div className={`kpi quality-kpi tone-${toneFor(scrap, (v) => v < 0.05, (v) => v > 0.1)}`}>
           <small>Refugo / consumo</small>
           <strong>{pct(scrap)}</strong>
-          <em>meta &lt; 5% · {(summary?.gramsLost ?? 0).toFixed(0)} g perdidos</em>
+          <em>meta &lt; 5% · {decimal(summary?.gramsLost ?? 0, 0)} g perdidos</em>
         </div>
         <div className={`kpi quality-kpi tone-${toneFor(complaints, (v) => v < 1, (v) => v > 3)}`}>
           <small>Reclamações / 100 jobs</small>
-          <strong>{complaints === null ? '—' : complaints.toFixed(1)}</strong>
+          <strong>{complaints === null ? '—' : decimal(complaints, 1)}</strong>
           <em>meta &lt; 1</em>
         </div>
         <div className={`kpi quality-kpi tone-${toneFor(stale, (v) => v === 0, (v) => v > 2)}`}>
@@ -345,7 +348,7 @@ export function QualityPanel({
                 <option value="">—</option>
                 {filaments.map((material) => (
                   <option key={material.id} value={material.id}>
-                    {material.name} ({material.currentStock.toFixed(0)} g)
+                    {material.name} ({decimal(availableStock(material), 0)} g)
                   </option>
                 ))}
               </select>
@@ -528,7 +531,7 @@ function QualityRow({
         <strong>{item.defectLabel}</strong>
         <span className="quality-meta">
           {item.jobName ?? 'Sem job'} · {item.phaseLabel} · {item.dispositionLabel}
-          {item.gramsLost > 0 ? ` · ${item.gramsLost.toFixed(0)} g` : ''} · {dateLabel(item.occurredAt)}
+          {item.gramsLost > 0 ? ` · ${decimal(item.gramsLost, 0)} g` : ''} · {dateLabel(item.occurredAt)}
         </span>
       </button>
       {open && (
@@ -550,7 +553,7 @@ function QualityRow({
               <dt>Lotes do refugo</dt>
               <dd>
                 {item.lots.length
-                  ? item.lots.map((lot) => `${lot.code}: ${lot.grams.toFixed(0)} g`).join(', ')
+                  ? item.lots.map((lot) => `${lot.code}: ${decimal(lot.grams, 0)} g`).join(', ')
                   : '—'}
               </dd>
             </div>
@@ -659,10 +662,9 @@ export function QuickFailureModal({
   const scrap = form.disposition === 'scrap'
 
   return (
-    <div className="overlay" role="presentation" onClick={onClose}>
+    <Overlay onClose={onClose} busy={busy}>
       <form
         className="modal quick-failure"
-        onClick={(event) => event.stopPropagation()}
         onSubmit={submit}
         aria-label="Registrar refugo ou falha"
       >
@@ -744,7 +746,7 @@ export function QuickFailureModal({
               <option value="">—</option>
               {filaments.map((material) => (
                 <option key={material.id} value={material.id}>
-                  {material.name} ({material.currentStock.toFixed(0)} g)
+                  {material.name} ({decimal(availableStock(material), 0)} g)
                 </option>
               ))}
             </select>
@@ -810,6 +812,6 @@ export function QuickFailureModal({
           </button>
         </div>
       </form>
-    </div>
+    </Overlay>
   )
 }

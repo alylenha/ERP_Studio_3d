@@ -1,4 +1,4 @@
-﻿import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode, type MouseEvent as ReactMouseEvent } from 'react'
+﻿import { Fragment, lazy, Suspense, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode, type MouseEvent as ReactMouseEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   DepositModal,
@@ -62,7 +62,20 @@ import {
   isCrmStage,
   crmStageIndex,
 } from '../shared/stages'
-import { localDate, numberText, parseNumber, toNumber } from './number'
+import { decimal, localDate, numberText, parseNumber, plural, qty, toNumber } from './number'
+import { availableStock, needsRestock, recentValues, stockLevel, stockStatus, stockTag } from './stats'
+import {
+  QUEUE_ORDERS,
+  dueTag,
+  groupQueue,
+  knownPrinters,
+  saveQueueOrder,
+  savedQueueOrder,
+  sortQueue,
+  type QueueOrder,
+} from './job-queue'
+import { LotBlockLog, LotBlockModal } from './lot-block'
+import { StockLimitsModal } from './stock-limits'
 import { PricingWorkspace } from './pricing-defaults'
 import {
   computePricing,
@@ -95,20 +108,39 @@ import {
   type KitPayload,
 } from './kits'
 import { ThemeToggle } from './theme'
-import { SettingsView } from './settings'
-import { BankImportView } from './bank-import'
-import { WhatsAppComposer } from './whatsapp-settings'
+import { ErrorBoundary } from './error-boundary'
+import { installTabKeys } from './tab-keys'
+import {
+  parseRoute,
+  routeHash,
+  type FinanceView,
+  type InventoryView,
+  type Module,
+  type ProductionView,
+  type Route,
+} from './route'
 import { JobCancelModal, JobChangeLog, JobEditModal, isCancelledJob } from './job-changes'
 import { FinishedStockBoard, QuoteItemStockLine, stockForQuote } from './finished-stock'
 import { MercadoLivreStrip } from './mercadolivre'
 import { StockAdjustModal, StockAdjustmentLog, type AdjustTarget } from './stock-adjust'
 import patoboiaWordmark from './brand/patoboia-wordmark.png'
 import patoboiaPato from './brand/patoboia-pato.png'
+import { Overlay } from './overlay'
+// Estilos das telas sob demanda: ficam no pacote principal porque outras telas usam
+// parte deles e porque precisam vir antes do tema.
+import './settings.css'
+import './bank-import.css'
+import './whatsapp-settings.css'
 import './style.css'
 import './theme.css'
 
-type Module = 'dashboard' | 'financeiro' | 'crm' | 'production' | 'inventory' | 'settings'
-type InventoryView = 'filaments' | 'aggregates' | 'supplies' | 'finished' | 'lots'
+// Telas usadas de vez em quando: o código delas só é baixado ao abrir.
+const SettingsView = lazy(() => import('./settings').then((m) => ({ default: m.SettingsView })))
+const BankImportView = lazy(() => import('./bank-import').then((m) => ({ default: m.BankImportView })))
+const WhatsAppComposer = lazy(() =>
+  import('./whatsapp-settings').then((m) => ({ default: m.WhatsAppComposer })),
+)
+
 type SupplyGroup = 'finishing' | 'assembly' | 'packaging'
 type SupplyFilter = 'all' | SupplyGroup
 
@@ -122,18 +154,21 @@ const supplyGroupLabel = (group: string | null | undefined) =>
   SUPPLY_GROUPS.find((item) => item.value === group)?.label ?? 'Insumo'
 const isSupply = (material: Material) =>
   material.category === 'aggregate' && Boolean(material.supplyGroup)
-// Acabou (0), Repor (no mínimo ou abaixo), Acabando (até 50% acima do mínimo) ou OK.
+// Acabou (0), Repor (no mínimo ou abaixo), Pedir (ponto de pedido), Acabando (sem ponto
+// de pedido definido: até 50% acima do mínimo) ou OK.
 const supplyStatus = (material: Material) => {
-  if (material.currentStock <= 0) return { label: 'Acabou', pill: 'overdue', level: 0 }
-  if (material.currentStock <= material.minimumStock) return { label: 'Repor', pill: 'overdue', level: 1 }
-  if (material.minimumStock > 0 && material.currentStock <= material.minimumStock * 1.5)
+  const level = stockLevel(material)
+  if (level === 'empty') return { label: 'Acabou', pill: 'overdue', level: 0 }
+  if (level === 'low') return { label: 'Repor', pill: 'overdue', level: 1 }
+  if (level === 'reorder') return { label: 'Pedir', pill: 'unpaid', level: 2 }
+  if (
+    !material.reorderPoint &&
+    material.minimumStock > 0 &&
+    availableStock(material) <= material.minimumStock * 1.5
+  )
     return { label: 'Acabando', pill: 'unpaid', level: 2 }
   return { label: 'OK', pill: 'paid', level: 3 }
 }
-const qty = (value: number) =>
-  new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 3 }).format(
-    Number.isFinite(value) ? value : 0,
-  )
 const supplyDetails = (material: Material) =>
   [material.brand, material.colorName, material.spec].filter(Boolean).join(' · ')
 
@@ -147,6 +182,24 @@ const FILAMENT_FINISHES = [
   { value: 'madeira', label: 'Madeira' },
 ]
 
+const STOCK_CHIP = {
+  empty: 'Repor',
+  low: 'Repor',
+  reorder: 'No ponto de pedido',
+  ok: 'Disponível',
+}
+
+/** Aviso no detalhe do material: quanto do saldo está em lote bloqueado e o que vem a caminho. */
+function StockNote({ material }: { material: Material }) {
+  const parts = [
+    material.blockedStock
+      ? `${qty(material.blockedStock)} ${material.unit} em lote bloqueado; dá para usar ${qty(availableStock(material))} ${material.unit}`
+      : '',
+    material.onOrder ? `${qty(material.onOrder)} ${material.unit} a caminho` : '',
+  ].filter(Boolean)
+  return parts.length ? <p className="lot-status-note">{parts.join(' · ')}.</p> : null
+}
+
 const filamentStockRatio = (material: Material) => {
   const reference =
     material.maximumStock ||
@@ -154,8 +207,6 @@ const filamentStockRatio = (material: Material) => {
     Math.max(material.minimumStock * 2, material.currentStock, 1)
   return Math.max(0, Math.min(100, (material.currentStock / reference) * 100))
 }
-type ProductionView = 'queue' | 'calculator' | 'products' | 'quality'
-type FinanceView = 'fluxo' | 'extrato' | 'cobrancas' | 'apagar' | 'contas'
 type StatusFilter = 'all' | 'draft' | 'unpaid' | 'paid'
 type MovementFilter = 'all' | 'in' | 'out'
 type FinanceSubtypeFilter = 'all' | 'invoice' | 'payable' | 'movement' | 'reconciled' | 'unreconciled'
@@ -284,11 +335,15 @@ const ICONS: Record<string, string> = {
   users:
     'M16 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm-8 0a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm0 2c-2.7 0-6 1.3-6 4v3h12v-3c0-2.7-3.3-4-6-4Zm8 0c-.6 0-1.3.1-2 .2 1.2.9 2 2.1 2 3.8v3h6v-3c0-2.7-3.3-4-6-4Z',
   printer: 'M6 3h12v4H6V3Zm-2 6h16a1 1 0 0 1 1 1v6h-4v4H7v-4H3v-6a1 1 0 0 1 1-1Zm5 8h6v3H9v-3Z',
-  coins: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 2a8 8 0 1 1 0 16 8 8 0 0 1 0-16Zm-1 2v6h4v-2h-2V6h-2Z',
+  // Cédula (o desenho antigo era um relógio).
+  coins:
+    'M2 6h20v12H2V6Zm2 2v8h16V8H4Zm8 1.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5Z',
   close: 'M19 6.4 17.6 5 12 10.6 6.4 5 5 6.4 10.6 12 5 17.6 6.4 19 12 13.4 17.6 19 19 17.6 13.4 12 19 6.4Z',
   logout: 'M10 4H5v16h5v-2H7V6h3V4Zm5.6 3.4L14.2 8.8 16.4 11H10v2h6.4l-2.2 2.2 1.4 1.4L20 12l-4.4-4.6Z',
   filter: 'M4 6h16v2H4V6Zm2 5h12v2H6v-2Zm3 5h6v2H9v-2Z',
-  arrow: 'M7 7h10v2H9.4l8.3 8.3-1.4 1.4L8 10.4V17H6V7h1Z',
+  arrow: 'M4 11h12.2l-5.6-5.6L12 4l8 8-8 8-1.4-1.4 5.6-5.6H4v-2Z',
+  in: 'M11 4h2v12.2l5.6-5.6L20 12l-8 8-8-8 1.4-1.4 5.6 5.6V4Z',
+  out: 'M13 20h-2V7.8l-5.6 5.6L4 12l8-8 8 8-1.4 1.4L13 7.8V20Z',
   trash:
     'M9 3h6l1 2h4v2H4V5h4l1-2ZM6 9h12l-1 11a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1L6 9Zm3 2v8h2v-8H9Zm4 0v8h2v-8h-2Z',
   gear: 'M19.14 12.94a7.07 7.07 0 0 0 0-1.88l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7 7 0 0 0-1.63-.94l-.36-2.54A.5.5 0 0 0 13.9 2h-3.8a.5.5 0 0 0-.5.42l-.36 2.54c-.59.24-1.13.56-1.63.94l-2.39-.96a.5.5 0 0 0-.6.22L2.7 8.48a.5.5 0 0 0 .12.64l2.03 1.58a7.07 7.07 0 0 0 0 1.88l-2.03 1.58a.5.5 0 0 0-.12.64l1.92 3.32c.13.22.39.3.6.22l2.39-.96c.5.38 1.04.7 1.63.94l.36 2.54c.04.24.25.42.5.42h3.8c.25 0 .46-.18.5-.42l.36-2.54c.59-.24 1.13-.56 1.63-.94l2.39.96c.22.08.47 0 .6-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.03-1.58ZM12 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Z',
@@ -510,9 +565,29 @@ async function patchQuote(quoteId: string, payload: Record<string, unknown>): Pr
   }
 }
 
+/** Tela baixada sob demanda: aviso enquanto chega e falha contida nela. */
+function LazyScreen({ children }: { children: ReactNode }) {
+  return (
+    <ErrorBoundary>
+      <Suspense
+        fallback={
+          <p className="notice" role="status">
+            Abrindo…
+          </p>
+        }
+      >
+        {children}
+      </Suspense>
+    </ErrorBoundary>
+  )
+}
+
 function MiniBars({ values }: { values: number[] }) {
-  const max = Math.max(...values, 1)
-  const bars = values.length ? values.map((value) => value / max) : [0.34, 0.46, 0.58, 0.42, 0.72, 0.55, 0.88, 0.64]
+  // Sem dados não há gráfico: barras de enfeite pareceriam movimento real.
+  if (!values.length) return null
+  const recent = recentValues(values)
+  const max = Math.max(...recent, 1)
+  const bars = recent.map((value) => value / max)
   return (
     <div className="bars" aria-hidden="true">
       {bars.map((bar, index) => (
@@ -530,7 +605,7 @@ function Stat({
   label,
   value,
   note,
-  tone = 'pos',
+  tone,
   icon,
   children,
   art,
@@ -538,6 +613,7 @@ function Stat({
   label: string
   value: string
   note: string
+  // Cor só quando quer dizer algo: 'neg' pede atenção, 'pos' confirma que está em dia.
   tone?: 'pos' | 'neg'
   icon: string
   children?: ReactNode
@@ -552,13 +628,25 @@ function Stat({
         </span>
       </div>
       <strong className="stat-value">{value}</strong>
-      <span className={`delta ${tone === 'neg' ? 'neg' : ''}`}>
-        <Icon name={tone === 'neg' ? 'warn' : 'arrow'} size={11} />
+      <span className={`delta ${tone ?? ''}`}>
+        {tone && <Icon name={tone === 'neg' ? 'warn' : 'check'} size={12} />}
         {note}
       </span>
       {children}
       {art && <span className="stat-art" aria-hidden="true" />}
     </article>
+  )
+}
+
+/** Só aparece com filtro ligado: diz quantos são e tira todos de uma vez. */
+function ClearFilters({ count, onClear }: { count: number; onClear: () => void }) {
+  if (!count) return null
+  return (
+    <button type="button" className="filter-pill filter-clear" onClick={onClear}>
+      <Icon name="close" size={13} />
+      Limpar filtros
+      <em>{count}</em>
+    </button>
   )
 }
 
@@ -776,6 +864,8 @@ const CREATE: Record<CreateKey, { title: string; endpoint: string; fields: Field
         defaultValue: 'pending',
         options: JOB_STAGES.map((stage) => ({ value: stage.key, label: stage.label })),
       },
+      { key: 'due_at', label: 'Prazo', type: 'date' },
+      { key: 'printer', label: 'Impressora', placeholder: 'A1 Mini' },
       { key: 'material_id', label: 'Filamento', type: 'select' },
       { key: 'filament_used', label: 'Filamento usado (g)', type: 'number', placeholder: '120' },
       { key: 'cost_price', label: 'Custo de produção (R$)', type: 'number', placeholder: '0,00' },
@@ -822,6 +912,13 @@ const CREATE: Record<CreateKey, { title: string; endpoint: string; fields: Field
       },
       { key: 'current_stock', label: 'Estoque atual (g)', type: 'number', placeholder: '1000' },
       { key: 'minimum_stock', label: 'Estoque mínimo (g)', type: 'number', placeholder: '200' },
+      {
+        key: 'reorder_point',
+        label: 'Ponto de pedido (g)',
+        type: 'number',
+        placeholder: '500',
+        hint: 'Avisa que é hora de comprar, antes de chegar ao mínimo.',
+      },
     ],
   },
   aggregate: {
@@ -832,6 +929,13 @@ const CREATE: Record<CreateKey, { title: string; endpoint: string; fields: Field
       { key: 'unit', label: 'Unidade', defaultValue: 'un', placeholder: 'un' },
       { key: 'current_stock', label: 'Estoque atual', type: 'number', placeholder: '0' },
       { key: 'minimum_stock', label: 'Estoque mínimo', type: 'number', placeholder: '10' },
+      {
+        key: 'reorder_point',
+        label: 'Ponto de pedido',
+        type: 'number',
+        placeholder: '25',
+        hint: 'Avisa que é hora de comprar, antes de chegar ao mínimo.',
+      },
       { key: 'maximum_stock', label: 'Estoque máximo', type: 'number', placeholder: '100' },
       { key: 'cost_per_unit', label: 'Custo por unidade (R$)', type: 'number', placeholder: '0,20' },
       { key: 'supplier', label: 'Fornecedor', placeholder: 'Nome do fornecedor' },
@@ -883,6 +987,13 @@ const CREATE: Record<CreateKey, { title: string; endpoint: string; fields: Field
         defaultValue: '1',
         placeholder: '1',
         hint: 'Estoque mínimo: no mínimo ou abaixo, o insumo aparece como “Repor” no Estoque e no Painel.',
+      },
+      {
+        key: 'reorder_point',
+        label: 'Ponto de pedido',
+        type: 'number',
+        placeholder: '3',
+        hint: 'Opcional: avisa que é hora de comprar, antes de chegar ao mínimo.',
       },
       { key: 'cost_per_unit', label: 'Custo por unidade (R$)', type: 'number', placeholder: '0,00' },
       { key: 'supplier', label: 'Onde comprar', placeholder: 'Loja ou fornecedor' },
@@ -968,6 +1079,7 @@ function CreateModal({
   filamentOptions,
   productOptions,
   products,
+  printers,
   initialValues,
   title,
   onClose,
@@ -981,6 +1093,7 @@ function CreateModal({
   filamentOptions: { value: string; label: string }[]
   productOptions: { value: string; label: string }[]
   products: Product[]
+  printers: string[]
   initialValues?: Record<string, string>
   title?: string
   onClose: () => void
@@ -1070,8 +1183,8 @@ function CreateModal({
   }
 
   return (
-    <div className="overlay" role="presentation" onClick={onClose}>
-      <form className="modal" onClick={(event) => event.stopPropagation()} onSubmit={submit}>
+    <Overlay onClose={onClose} busy={busy}>
+      <form className="modal" onSubmit={submit}>
         <div className="modal-head">
           <h2>{title ?? config.title}</h2>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Fechar">
@@ -1153,6 +1266,8 @@ function CreateModal({
                             : 'text'
                   }
                   inputMode={field.type === 'number' ? 'decimal' : undefined}
+                  list={field.key === 'printer' ? 'known-printers' : undefined}
+                  maxLength={field.key === 'printer' ? 80 : undefined}
                   required={field.required}
                   placeholder={(field.autoValue && field.autoValue(values)) || field.placeholder}
                   value={values[field.key] ?? ''}
@@ -1160,6 +1275,13 @@ function CreateModal({
                     setValues((previous) => ({ ...previous, [field.key]: event.target.value }))
                   }
                 />
+              )}
+              {field.key === 'printer' && (
+                <datalist id="known-printers">
+                  {printers.map((name) => (
+                    <option key={name} value={name} />
+                  ))}
+                </datalist>
               )}
               {field.hint && <p className="modal-hint">{field.hint}</p>}
               {field.key === 'partner_id' && options.length === 0 && (
@@ -1205,7 +1327,7 @@ function CreateModal({
           </button>
         </div>
       </form>
-    </div>
+    </Overlay>
   )
 }
 
@@ -1258,8 +1380,8 @@ function SettleModal({
   }
 
   return (
-    <div className="overlay" role="presentation" onClick={onClose}>
-      <form className="modal" onClick={(event) => event.stopPropagation()} onSubmit={submit}>
+    <Overlay onClose={onClose} busy={busy}>
+      <form className="modal" onSubmit={submit}>
         <div className="modal-head">
           <h2>Baixar conta a receber</h2>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Fechar">
@@ -1330,7 +1452,7 @@ function SettleModal({
           </button>
         </div>
       </form>
-    </div>
+    </Overlay>
   )
 }
 
@@ -1401,8 +1523,8 @@ function ReceiveLotModal({
   }
 
   return (
-    <div className="overlay" role="presentation" onClick={onClose}>
-      <form className="modal" onClick={(event) => event.stopPropagation()} onSubmit={submit}>
+    <Overlay onClose={onClose} busy={busy}>
+      <form className="modal" onSubmit={submit}>
         <div className="modal-head">
           <h2>Receber pedido</h2>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Fechar">
@@ -1421,7 +1543,7 @@ function ReceiveLotModal({
           <span>
             <small>Pedido</small>
             <strong>
-              {lot.quantity} {lot.unit} · {brl(lot.totalCost)}
+              {qty(lot.quantity)} {lot.unit} · {brl(lot.totalCost)}
             </strong>
           </span>
         </div>
@@ -1469,7 +1591,7 @@ function ReceiveLotModal({
           </button>
         </div>
       </form>
-    </div>
+    </Overlay>
   )
 }
 
@@ -1507,8 +1629,8 @@ function CancelLotModal({
   }
 
   return (
-    <div className="overlay" role="presentation" onClick={onClose}>
-      <form className="modal" onClick={(event) => event.stopPropagation()} onSubmit={submit}>
+    <Overlay onClose={onClose} busy={busy}>
+      <form className="modal" onSubmit={submit}>
         <div className="modal-head">
           <h2>Cancelar pedido</h2>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Fechar">
@@ -1533,7 +1655,7 @@ function CancelLotModal({
           </button>
         </div>
       </form>
-    </div>
+    </Overlay>
   )
 }
 
@@ -1571,8 +1693,8 @@ function PayPayableModal({
   }
 
   return (
-    <div className="overlay" role="presentation" onClick={onClose}>
-      <form className="modal" onClick={(event) => event.stopPropagation()} onSubmit={submit}>
+    <Overlay onClose={onClose} busy={busy}>
+      <form className="modal" onSubmit={submit}>
         <div className="modal-head">
           <h2>Baixar conta a pagar</h2>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Fechar">
@@ -1624,7 +1746,7 @@ function PayPayableModal({
           </button>
         </div>
       </form>
-    </div>
+    </Overlay>
   )
 }
 
@@ -1639,7 +1761,7 @@ function SupplyAlert({ supplies, onOpen }: { supplies: Material[]; onOpen?: () =
     .join(', ')
   const rest = supplies.length - 4
   return (
-    <div className="supply-alert" role="alert">
+    <div className="supply-alert" role="note">
       <Icon name="warn" size={16} />
       <p>
         <strong>
@@ -1715,8 +1837,8 @@ function ConfirmDeleteModal({
   }
 
   return (
-    <div className="overlay" role="presentation" onClick={onClose}>
-      <form className="modal" onClick={(event) => event.stopPropagation()} onSubmit={submit}>
+    <Overlay onClose={onClose} busy={busy}>
+      <form className="modal" onSubmit={submit}>
         <div className="modal-head">
           <h2>{title}</h2>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Fechar">
@@ -1759,7 +1881,7 @@ function ConfirmDeleteModal({
           </button>
         </div>
       </form>
-    </div>
+    </Overlay>
   )
 }
 
@@ -2027,8 +2149,8 @@ function QuoteModal({
   }
 
   return (
-    <div className="overlay" role="presentation" onClick={onClose}>
-      <form className="modal modal-wide" onClick={(event) => event.stopPropagation()} onSubmit={submit}>
+    <Overlay onClose={onClose} busy={busy}>
+      <form className="modal modal-wide" onSubmit={submit}>
         <div className="modal-head">
           <h2>{quote ? 'Editar orçamento' : 'Novo orçamento'}</h2>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Fechar">
@@ -2081,7 +2203,7 @@ function QuoteModal({
           </button>
         </div>
       </form>
-    </div>
+    </Overlay>
   )
 }
 
@@ -2243,7 +2365,7 @@ function ProductPanel({
         <div className="tile">
           <span>
             <small>Margem</small>
-            <strong>{product.marginPct.toFixed(1)}%</strong>
+            <strong>{decimal(product.marginPct, 1)}%</strong>
           </span>
         </div>
         <div className="tile">
@@ -2261,7 +2383,7 @@ function ProductPanel({
       <div className="version-block">
         <div className="calc-lines-head">
           <span>Histórico de versões</span>
-          <em>{ordered.length} cálculo(s)</em>
+          <em>{plural(ordered.length, 'cálculo', 'cálculos')}</em>
         </div>
         <ul className="version-list">
           {ordered.map((version) => (
@@ -2276,7 +2398,7 @@ function ProductPanel({
                 <strong>{version.label || `Versão ${version.version}`}</strong>
                 <small>
                   {dateLabel(version.createdAt)} · custo {brl(version.costPrice)} · preço{' '}
-                  {brl(version.sellPrice)} · margem {version.marginPct.toFixed(1)}%
+                  {brl(version.sellPrice)} · margem {decimal(version.marginPct, 1)}%
                 </small>
               </span>
               <span className="version-actions">
@@ -2376,7 +2498,7 @@ function ProductPanel({
                     <td>{brl(from)}</td>
                     <td>{brl(to)}</td>
                     <td className={to - from > 0 ? 'up' : to - from < 0 ? 'down' : ''}>
-                      {brl(to - from)} ({variation(from, to).toFixed(1)}%)
+                      {brl(to - from)} ({decimal(variation(from, to), 1)}%)
                     </td>
                   </tr>
                 )
@@ -2387,7 +2509,7 @@ function ProductPanel({
                 <td>{brl(versionB.costPrice)}</td>
                 <td>
                   {brl(versionB.costPrice - versionA.costPrice)} (
-                  {variation(versionA.costPrice, versionB.costPrice).toFixed(1)}%)
+                  {decimal(variation(versionA.costPrice, versionB.costPrice), 1)}%)
                 </td>
               </tr>
               <tr className="compare-total">
@@ -2396,7 +2518,7 @@ function ProductPanel({
                 <td>{brl(versionB.sellPrice)}</td>
                 <td>
                   {brl(versionB.sellPrice - versionA.sellPrice)} (
-                  {variation(versionA.sellPrice, versionB.sellPrice).toFixed(1)}%)
+                  {decimal(variation(versionA.sellPrice, versionB.sellPrice), 1)}%)
                 </td>
               </tr>
               <tr>
@@ -2409,32 +2531,32 @@ function ProductPanel({
                       (versionA.sellPrice * versionA.marginPct) / 100,
                   )}{' '}
                   (
-                  {variation(
+                  {decimal(variation(
                     (versionA.sellPrice * versionA.marginPct) / 100,
                     (versionB.sellPrice * versionB.marginPct) / 100,
-                  ).toFixed(1)}
+                  ), 1)}
                   %)
                 </td>
               </tr>
               <tr>
                 <td>Margem efetiva</td>
-                <td>{versionA.marginPct.toFixed(1)}%</td>
-                <td>{versionB.marginPct.toFixed(1)}%</td>
-                <td>{(versionB.marginPct - versionA.marginPct).toFixed(1)} p.p.</td>
+                <td>{decimal(versionA.marginPct, 1)}%</td>
+                <td>{decimal(versionB.marginPct, 1)}%</td>
+                <td>{decimal(versionB.marginPct - versionA.marginPct, 1)} p.p.</td>
               </tr>
               <tr>
                 <td>Impostos / plataforma / cartão</td>
-                <td>{pricingA.chargesPct.toFixed(1)}%</td>
-                <td>{pricingB.chargesPct.toFixed(1)}%</td>
-                <td>{(pricingB.chargesPct - pricingA.chargesPct).toFixed(1)} p.p.</td>
+                <td>{decimal(pricingA.chargesPct, 1)}%</td>
+                <td>{decimal(pricingB.chargesPct, 1)}%</td>
+                <td>{decimal(pricingB.chargesPct - pricingA.chargesPct, 1)} p.p.</td>
               </tr>
             </tbody>
           </table>
           <p className="calc-hint">
             Preço {variation(versionA.sellPrice, versionB.sellPrice) >= 0 ? '+' : ''}
-            {variation(versionA.sellPrice, versionB.sellPrice).toFixed(1)}% · custo{' '}
+            {decimal(variation(versionA.sellPrice, versionB.sellPrice), 1)}% · custo{' '}
             {variation(versionA.costPrice, versionB.costPrice) >= 0 ? '+' : ''}
-            {variation(versionA.costPrice, versionB.costPrice).toFixed(1)}%
+            {decimal(variation(versionA.costPrice, versionB.costPrice), 1)}%
           </p>
         </div>
       )}
@@ -2472,7 +2594,7 @@ function ProductPanel({
                 <span>
                   <small>{component.materialName ?? 'Material removido'}</small>
                   <strong>
-                    {component.quantity} {component.unit} · {brl(component.total)}
+                    {qty(component.quantity)} {component.unit} · {brl(component.total)}
                   </strong>
                 </span>
               </div>
@@ -2489,7 +2611,7 @@ function ProductPanel({
       <div className="version-block">
         <div className="calc-lines-head">
           <span>Etapas e checklist</span>
-          <em>{tasks.length ? `${tasks.length} tarefa(s)` : 'nenhuma tarefa'}</em>
+          <em>{tasks.length ? plural(tasks.length, 'tarefa', 'tarefas') : 'nenhuma tarefa'}</em>
         </div>
         {tasks.length ? (
           JOB_STAGES.map((stage) => {
@@ -2611,10 +2733,9 @@ function CashAccountEditModal({
   const [status, setStatus] = useState<'active' | 'inactive'>(account.active ? 'active' : 'inactive')
 
   return (
-    <div className="overlay" role="presentation" onClick={onClose}>
+    <Overlay onClose={onClose} busy={busy}>
       <form
         className="modal"
-        onClick={(event) => event.stopPropagation()}
         onSubmit={(event) => {
           event.preventDefault()
           const parsedOpening = parseNumber(openingBalance)
@@ -2664,7 +2785,7 @@ function CashAccountEditModal({
           </button>
         </div>
       </form>
-    </div>
+    </Overlay>
   )
 }
 
@@ -2673,11 +2794,15 @@ function App() {
   const [ready, setReady] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
-  const [module, setModule] = useState<Module>('dashboard')
-  const [financeView, setFinanceView] = useState<FinanceView>('fluxo')
+  const [module, setModule] = useState<Module>(() => parseRoute(window.location.hash)?.module ?? 'dashboard')
+  const [financeView, setFinanceView] = useState<FinanceView>(() => {
+    const route = parseRoute(window.location.hash)
+    return route?.module === 'financeiro' ? route.view : 'fluxo'
+  })
   const [modalKey, setModalKey] = useState<CreateKey | null>(null)
   const [modalInitialValues, setModalInitialValues] = useState<Record<string, string> | undefined>()
   const searchRef = useRef<HTMLInputElement>(null)
+  const titleRef = useRef<HTMLHeadingElement>(null)
 
   const [companies, setCompanies] = useState<Partner[]>([])
   const [contacts, setContacts] = useState<Contact[]>([])
@@ -2730,6 +2855,9 @@ function App() {
   const [settlePreset, setSettlePreset] = useState<SettlePreset | undefined>()
   const [receivingLot, setReceivingLot] = useState<MaterialLot | null>(null)
   const [adjusting, setAdjusting] = useState<AdjustTarget | null>(null)
+  const [limitsOf, setLimitsOf] = useState<Material | null>(null)
+  const [blockingLot, setBlockingLot] = useState<MaterialLot | null>(null)
+  const [queueOrder, setQueueOrder] = useState<QueueOrder>(savedQueueOrder)
   const [adjustVersion, setAdjustVersion] = useState(0)
   const [showDepletedLots, setShowDepletedLots] = useState(false)
   const [cancellingLot, setCancellingLot] = useState<MaterialLot | null>(null)
@@ -2762,10 +2890,16 @@ function App() {
   const [quoteNoteText, setQuoteNoteText] = useState('')
   const [quoteActionsOpen, setQuoteActionsOpen] = useState(false)
 
-  const [inventoryView, setInventoryView] = useState<InventoryView>('filaments')
+  const [inventoryView, setInventoryView] = useState<InventoryView>(() => {
+    const route = parseRoute(window.location.hash)
+    return route?.module === 'inventory' ? route.view : 'filaments'
+  })
   const [filamentMode, setFilamentMode] = useState<'stock' | 'used'>('stock')
   const [filamentFilter, setFilamentFilter] = useState('all')
-  const [productionView, setProductionView] = useState<ProductionView>('queue')
+  const [productionView, setProductionView] = useState<ProductionView>(() => {
+    const route = parseRoute(window.location.hash)
+    return route?.module === 'production' ? route.view : 'queue'
+  })
   // Job escolhido pela ação "Registrar falha"; abre a aba Qualidade já preenchida.
   const [qualityJobId, setQualityJobId] = useState<string | null>(null)
   // Atalho "Refugo / falha" do job (Preparação → Acabamento).
@@ -3062,8 +3196,8 @@ function App() {
       const imported = body.imported ?? 0
       const skipped = body.skipped ?? 0
       const issues = body.errors ?? body.details ?? []
-      const parts = [`${imported} lançamento(s) importado(s)`]
-      if (skipped) parts.push(`${skipped} já existente(s) ignorado(s)`)
+      const parts = [plural(imported, 'lançamento importado', 'lançamentos importados')]
+      if (skipped) parts.push(plural(skipped, 'já existente ignorado', 'já existentes ignorados'))
       if (issues.length) parts.push(`avisos: ${issues.slice(0, 3).join(' | ')}`)
       setNotice(`Importação em "${account.name}": ${parts.join(' · ')}`)
     } catch (reason) {
@@ -3102,6 +3236,74 @@ function App() {
     if (target?.closest('.account-card-menu-wrap')) return
     setOpenCashMenuId(null)
   }
+
+  useEffect(() => installTabKeys(), [])
+
+  // Tela atual no endereço: recarregar volta para ela e o "voltar" do navegador funciona.
+  const currentRoute: Route =
+    module === 'financeiro'
+      ? { module, view: financeView }
+      : module === 'production'
+        ? { module, view: productionView }
+        : module === 'inventory'
+          ? { module, view: inventoryView }
+          : { module }
+  const currentHash = routeHash(currentRoute)
+  const firstRoute = useRef(true)
+  const hashRef = useRef(currentHash)
+  useEffect(() => {
+    hashRef.current = currentHash
+    document.title = `${HEADERS[module].title} · PatoBoia Studio`
+    if (window.location.hash !== currentHash) {
+      if (firstRoute.current) window.history.replaceState(null, '', currentHash)
+      else window.history.pushState(null, '', currentHash)
+    }
+    firstRoute.current = false
+  }, [currentHash, module])
+
+  useEffect(() => {
+    // Quem abriu a tela por um botão que sumiu (ex.: "Abrir setor") continua do título.
+    if (document.activeElement === document.body) titleRef.current?.focus({ preventScroll: true })
+    // No celular a faixa de módulos rola: o atual precisa estar à vista.
+    document
+      .querySelector('.nav [aria-current]')
+      ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [module])
+
+  useEffect(() => {
+    const onPopState = () => {
+      const route = parseRoute(window.location.hash)
+      if (!route) return
+      // Com uma janela aberta, "voltar" trocaria a tela por trás dela: fica onde está.
+      if (window.location.hash !== hashRef.current && document.querySelector('.overlay')) {
+        window.history.pushState(null, '', hashRef.current)
+        return
+      }
+      setModule(route.module)
+      // A ficha de falha só abre preenchida por "Registrar falha", nunca pelo histórico.
+      setQualityJobId(null)
+      if (route.module === 'financeiro') setFinanceView(route.view)
+      if (route.module === 'production') setProductionView(route.view)
+      if (route.module === 'inventory') setInventoryView(route.view)
+      setSearch('')
+      setError('')
+      setNotice('')
+    }
+    window.addEventListener('popstate', onPopState)
+    return () => window.removeEventListener('popstate', onPopState)
+  }, [])
+
+  // Esc fecha os menus de ações abertos.
+  useEffect(() => {
+    if (!openCashMenuId && !quoteActionsOpen) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      setOpenCashMenuId(null)
+      setQuoteActionsOpen(false)
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [openCashMenuId, quoteActionsOpen])
 
   useEffect(() => {
     if (!openCashMenuId) return
@@ -3503,6 +3705,8 @@ function App() {
   const liveJobs = printJobs.filter((job) => !isCancelledJob(job))
   const cancelledJobsCount = printJobs.length - liveJobs.length
   const listedJobs = showCancelledJobs ? printJobs : liveJobs
+  const queueGroups = groupQueue(listedJobs, queueOrder)
+  const printers = knownPrinters(printJobs)
   const filamentTotal = liveJobs.reduce((sum, job) => sum + job.filamentUsed, 0)
   const filamentMaterials = materials.filter((material) => material.category !== 'aggregate')
   // Agregados = componentes do produto; insumos (com grupo) têm aba própria.
@@ -3528,13 +3732,9 @@ function App() {
   const supplySpentThisMonth = materialUsages
     .filter((usage) => usage.usedAt >= monthStart)
     .reduce((sum, usage) => sum + usage.totalCost, 0)
-  const lowStock = materials.filter((material) => material.currentStock <= material.minimumStock)
-  const filamentLowStock = filamentMaterials.filter(
-    (material) => material.currentStock <= material.minimumStock,
-  )
-  const aggregateLowStock = aggregateMaterials.filter(
-    (material) => material.currentStock <= material.minimumStock,
-  )
+  const lowStock = materials.filter(needsRestock)
+  const filamentLowStock = filamentMaterials.filter(needsRestock)
+  const aggregateLowStock = aggregateMaterials.filter(needsRestock)
   const stockValue = materials.reduce(
     (sum, material) => sum + material.currentStock * material.costPerUnit,
     0,
@@ -3550,7 +3750,8 @@ function App() {
 
   const activeCompany =
     companies.find((company) => company.id === selectedCompanyId) ?? companies[0] ?? null
-  const activeJob = printJobs.find((job) => job.id === selectedJobId) ?? printJobs[0] ?? null
+  const activeJob =
+    printJobs.find((job) => job.id === selectedJobId) ?? queueGroups[0]?.jobs[0] ?? printJobs[0] ?? null
   const activeJobEvents = activeJob
     ? stageEvents.filter((event) => event.printJobId === activeJob.id)
     : []
@@ -3561,6 +3762,7 @@ function App() {
 
   // Sector KPIs: WIP, lead time, bottleneck stage and throughput of 30 days.
   const openJobs = liveJobs.filter((job) => job.stage !== 'done')
+  const lateJobs = openJobs.filter((job) => dueTag(job)?.late).length
   const recentDone = liveJobs.filter(
     (job) =>
       job.stage === 'done' && Boolean(job.completedAt) && (job.completedAt as number) > Date.now() - 30 * 86_400_000,
@@ -3841,7 +4043,7 @@ function App() {
       Math.round(from * 100) === Math.round(to * 100) ? `${brl(to)} (não muda)` : `${brl(from)} → ${brl(to)}`
     return [
       ...items.map((item) => ({
-        label: `${item.quantity}× ${item.name}`,
+        label: `${qty(item.quantity)}× ${item.name}`,
         value:
           `custo ${change(item.costPrice * item.quantity, item.currentCostPrice * item.quantity)} · ` +
           `preço ${change(item.sellPrice * item.quantity, item.currentSellPrice * item.quantity)}`,
@@ -4165,6 +4367,7 @@ function App() {
         spec: values.spec?.trim() || null,
         unit: values.unit?.trim() || editingSupply.unit,
         minimum_stock: numberOr(values.minimum_stock, 0),
+        reorder_point: numberOr(values.reorder_point, 0),
         cost_per_unit: numberOr(values.cost_per_unit, 0),
         supplier: values.supplier?.trim() || null,
         location: values.location?.trim() || null,
@@ -4482,7 +4685,7 @@ function App() {
       await loadAll()
       setRecurringMessage(
         result.created
-          ? `${result.created} fatura(s) gerada(s) em ${monthLabel(recurringMonth)}.`
+          ? `${plural(result.created, 'fatura gerada', 'faturas geradas')} em ${monthLabel(recurringMonth)}.`
           : `Nenhuma fatura nova em ${monthLabel(recurringMonth)} — já estava tudo gerado.`,
       )
     } catch (reason) {
@@ -4687,7 +4890,7 @@ function App() {
           },
           {
             label: 'Estoque',
-            value: `${target.material.currentStock} ${target.material.unit}`,
+            value: `${qty(target.material.currentStock)} ${target.material.unit}`,
           },
         ],
         hint: 'O material sai do Estoque. Itens usados na ficha técnica de um produto ou em um job não podem ser excluídos.',
@@ -4698,7 +4901,7 @@ function App() {
       summary: [
         { label: 'Lote', value: target.lot.code },
         { label: 'Material', value: target.lot.materialName ?? 'Material removido' },
-        { label: 'Restante', value: `${target.lot.remainingQuantity} ${target.lot.unit}` },
+        { label: 'Restante', value: `${qty(target.lot.remainingQuantity)} ${target.lot.unit}` },
       ],
       hint: 'A quantidade restante sai do estoque do material. Lotes já consumidos por uma produção não podem ser excluídos.',
     }
@@ -4930,8 +5133,21 @@ function App() {
             : 'Novo filamento'
         : header.action
 
+  const hasSearch = module === 'financeiro' && (financeView === 'fluxo' || financeView === 'cobrancas')
+
   return (
     <div className="shell">
+      <a
+        className="skip-link"
+        href="#conteudo"
+        onClick={(event) => {
+          // O endereço (#/...) guarda a tela atual: só move o foco.
+          event.preventDefault()
+          titleRef.current?.focus()
+        }}
+      >
+        Pular para o conteúdo
+      </a>
       <header className="topbar">
         <div className="brand">
           <img
@@ -4946,6 +5162,7 @@ function App() {
             <button
               key={item.id}
               className={module === item.id ? 'active' : undefined}
+              aria-current={module === item.id ? 'page' : undefined}
               onClick={() => {
                 setModule(item.id)
                 setSearch('')
@@ -4958,8 +5175,8 @@ function App() {
               {item.id === 'inventory' && supplyLowStock.length > 0 && (
                 <em
                   className="nav-alert"
-                  title={`${supplyLowStock.length} insumo(s) para repor`}
-                  aria-label={`${supplyLowStock.length} insumo(s) para repor`}
+                  title={`${plural(supplyLowStock.length, 'insumo', 'insumos')} para repor`}
+                  aria-label={`${plural(supplyLowStock.length, 'insumo', 'insumos')} para repor`}
                 >
                   {supplyLowStock.length}
                 </em>
@@ -4976,15 +5193,16 @@ function App() {
             onOpenSettings={() => setModule('settings')}
           />
           <ThemeToggle />
-          <button className="icon-btn" title="Buscar" onClick={() => searchRef.current?.focus()}>
-            <Icon name="search" size={15} />
-          </button>
-          <button className="icon-btn" title="Criar" onClick={openActionButton}>
-            <Icon name="plus" size={15} />
-          </button>
-          <button className="icon-btn" title="Kanban CRM" onClick={() => setModule('crm')}>
-            <Icon name="grid" size={15} />
-          </button>
+          {hasSearch && (
+            <button
+              className="icon-btn"
+              title="Buscar"
+              aria-label="Buscar nesta tela"
+              onClick={() => searchRef.current?.focus()}
+            >
+              <Icon name="search" size={15} />
+            </button>
+          )}
           <span className="avatar" title={userName}>
             {initials(userName)}
           </span>
@@ -5003,10 +5221,12 @@ function App() {
         </div>
       </header>
 
-      <main className="page">
+      <main className="page" id="conteudo">
         <div className="page-head">
           <div>
-            <h1>{header.title}</h1>
+            <h1 ref={titleRef} tabIndex={-1}>
+              {header.title}
+            </h1>
             <p>{header.subtitle}</p>
           </div>
           {module !== 'dashboard' && module !== 'settings' && (
@@ -5017,17 +5237,29 @@ function App() {
           )}
         </div>
 
-        {error && (
-          <p role="alert" className="error">
-            {error}
-          </p>
-        )}
-
-        {notice && (
-          <p role="status" className="notice">
-            {notice}
-          </p>
-        )}
+        {/* Fica preso no alto: o aviso aparece mesmo com a página rolada. */}
+        <div className="feedback">
+          <div role="alert">
+            {error && (
+              <p className="error">
+                <span>{error}</span>
+                <button type="button" aria-label="Fechar aviso" onClick={() => setError('')}>
+                  <Icon name="close" size={14} />
+                </button>
+              </p>
+            )}
+          </div>
+          <div role="status">
+            {notice && (
+              <p className="notice">
+                <span>{notice}</span>
+                <button type="button" aria-label="Fechar aviso" onClick={() => setNotice('')}>
+                  <Icon name="close" size={14} />
+                </button>
+              </p>
+            )}
+          </div>
+        </div>
 
         {module === 'dashboard' && (
           <>
@@ -5046,27 +5278,27 @@ function App() {
               <Stat
                 label="A receber"
                 value={brl(openBalance(openInvoices))}
-                note={`${openInvoices.length} fatura(s) em aberto`}
+                note={`${plural(openInvoices.length, 'fatura', 'faturas')} em aberto`}
                 icon="coins"
                 art
               />
               <Stat
                 label="Em atraso"
                 value={brl(openBalance(overdueInvoices))}
-                note={`${overdueInvoices.length} fatura(s) vencida(s)`}
+                note={plural(overdueInvoices.length, 'fatura vencida', 'faturas vencidas')}
                 tone={overdueInvoices.length ? 'neg' : undefined}
                 icon="warn"
               />
               <Stat
                 label="Saldo em caixa"
                 value={brl(totalBalance)}
-                note={`${cashAccounts.length} caixa(s)`}
+                note={plural(cashAccounts.length, 'caixa', 'caixas')}
                 icon="coins"
               />
               <Stat
                 label="Em produção"
                 value={String(openJobs.length)}
-                note={`${recentDone.length} concluído(s) em 30 dias`}
+                note={`${plural(recentDone.length, 'concluído', 'concluídos')} em 30 dias`}
                 icon="printer"
               />
             </div>
@@ -5086,7 +5318,11 @@ function App() {
           </>
         )}
 
-        {module === 'settings' && <SettingsView session={session} userName={userName} />}
+        {module === 'settings' && (
+          <LazyScreen>
+            <SettingsView session={session} userName={userName} />
+          </LazyScreen>
+        )}
 
         {module === 'financeiro' && (
           <>
@@ -5139,22 +5375,24 @@ function App() {
 
             {/* ==================== CONCILIAÇÃO COM O EXTRATO ==================== */}
             {financeView === 'extrato' && (
-              <BankImportView
-                cashAccounts={cashAccounts}
-                companies={companies}
-                suppliers={suppliers}
-                categories={Array.from(
-                  new Set(
-                    cashMovements
-                      .map((movement) => movement.category)
-                      .filter((category): category is string => Boolean(category)),
-                  ),
-                ).sort((a, b) => a.localeCompare(b, 'pt-BR'))}
-                movements={cashMovements}
-                openBills={openBills}
-                onChanged={loadAll}
-                onNotice={setNotice}
-              />
+              <LazyScreen>
+                <BankImportView
+                  cashAccounts={cashAccounts}
+                  companies={companies}
+                  suppliers={suppliers}
+                  categories={Array.from(
+                    new Set(
+                      cashMovements
+                        .map((movement) => movement.category)
+                        .filter((category): category is string => Boolean(category)),
+                    ),
+                  ).sort((a, b) => a.localeCompare(b, 'pt-BR'))}
+                  movements={cashMovements}
+                  openBills={openBills}
+                  onChanged={loadAll}
+                  onNotice={setNotice}
+                />
+              </LazyScreen>
             )}
 
             {/* ==================== FLUXO DE CAIXA (unificado) ==================== */}
@@ -5164,15 +5402,15 @@ function App() {
                   <Stat
                     label="Saldo total"
                     value={brl(totalBalance)}
-                    note={`${cashAccounts.filter((account) => account.active).length} conta(s) ativa(s)`}
+                    note={plural(cashAccounts.filter((account) => account.active).length, 'conta ativa', 'contas ativas')}
                     icon="coins"
                     art
                   />
                   <Stat
                     label="Entradas"
                     value={brl(totalIn)}
-                    note={`${cashMovements.filter((movement) => movement.type === 'in').length} lançamento(s)`}
-                    icon="arrow"
+                    note={plural(cashMovements.filter((movement) => movement.type === 'in').length, 'lançamento', 'lançamentos')}
+                    icon="in"
                   >
                     <MiniBars
                       values={cashMovements
@@ -5183,9 +5421,8 @@ function App() {
                   <Stat
                     label="Saídas"
                     value={brl(totalOut)}
-                    note={`${cashMovements.filter((movement) => movement.type === 'out').length} lançamento(s)`}
-                    tone="neg"
-                    icon="warn"
+                    note={plural(cashMovements.filter((movement) => movement.type === 'out').length, 'lançamento', 'lançamentos')}
+                    icon="out"
                   >
                     <MiniBars
                       values={cashMovements
@@ -5198,37 +5435,44 @@ function App() {
                     value={brl(openBalance(openInvoices))}
                     note={
                       overdueInvoices.length
-                        ? `${overdueInvoices.length} conta(s) em atraso`
-                        : `${openInvoices.length} conta(s) em aberto`
+                        ? `${plural(overdueInvoices.length, 'conta', 'contas')} em atraso`
+                        : `${plural(openInvoices.length, 'conta', 'contas')} em aberto`
                     }
-                    tone={overdueInvoices.length ? 'neg' : 'pos'}
+                    tone={overdueInvoices.length ? 'neg' : undefined}
                     icon="coins"
                   />
                   <Stat
                     label="A pagar"
                     value={brl(openPayables.reduce((sum, payable) => sum + payable.amount, 0))}
-                    note={`${openPayables.length} conta(s) em aberto`}
-                    tone="neg"
-                    icon="warn"
+                    note={
+                      overduePayables.length
+                        ? plural(overduePayables.length, 'conta vencida', 'contas vencidas')
+                        : `${plural(openPayables.length, 'conta', 'contas')} em aberto`
+                    }
+                    tone={overduePayables.length ? 'neg' : undefined}
+                    icon="coins"
                   />
                 </div>
 
                 <div className="filters">
-                  <span className="filter-pill">
-                    <Icon name="filter" size={13} />
-                    Filtros ativos
-                    <em>
-                      {
-                        [
-                          movementFilter !== 'all',
-                          financeSubtypeFilter !== 'all',
-                          accountFilter !== 'all',
-                          companyFilter !== 'all',
-                          Boolean(search),
-                        ].filter(Boolean).length
-                      }
-                    </em>
-                  </span>
+                  <ClearFilters
+                    count={
+                      [
+                        movementFilter !== 'all',
+                        financeSubtypeFilter !== 'all',
+                        accountFilter !== 'all',
+                        companyFilter !== 'all',
+                        Boolean(search),
+                      ].filter(Boolean).length
+                    }
+                    onClear={() => {
+                      setMovementFilter('all')
+                      setFinanceSubtypeFilter('all')
+                      setAccountFilter('all')
+                      setCompanyFilter('all')
+                      setSearch('')
+                    }}
+                  />
                   <select
                     className="filter-pill"
                     value={financeSubtypeFilter}
@@ -5449,7 +5693,7 @@ function App() {
                         </div>
                         {bulkBlocked > 0 && (
                           <p className="calc-hint">
-                            {bulkBlocked} lançamento(s) da seleção não entram na exclusão: baixas usam o estorno e
+                            {plural(bulkBlocked, 'lançamento', 'lançamentos')} da seleção não entram na exclusão: baixas usam o estorno e
                             conciliados precisam ser soltos do extrato antes.
                           </p>
                         )}
@@ -5481,7 +5725,7 @@ function App() {
                                 })
                               }
                             >
-                              Excluir {bulkDeletable.length} lançamento(s)
+                              Excluir {plural(bulkDeletable.length, 'lançamento', 'lançamentos')}
                             </button>
                           </div>
                         </div>
@@ -5668,8 +5912,8 @@ function App() {
                   <Stat
                     label="Em atraso"
                     value={brl(openBalance(overdueInvoices))}
-                    note={`${overdueInvoices.length} fatura(s) vencida(s)`}
-                    tone="neg"
+                    note={plural(overdueInvoices.length, 'fatura vencida', 'faturas vencidas')}
+                    tone={overdueInvoices.length ? 'neg' : undefined}
                     icon="warn"
                     art
                   />
@@ -5800,19 +6044,17 @@ function App() {
                 </section>
 
                 <div className="filters">
-                  <span className="filter-pill">
-                    <Icon name="filter" size={13} />
-                    Filtros ativos
-                    <em>
-                      {
-                        [
-                          statusFilter !== 'all',
-                          companyFilter !== 'all',
-                          Boolean(search),
-                        ].filter(Boolean).length
-                      }
-                    </em>
-                  </span>
+                  <ClearFilters
+                    count={
+                      [statusFilter !== 'all', companyFilter !== 'all', Boolean(search)].filter(Boolean)
+                        .length
+                    }
+                    onClear={() => {
+                      setStatusFilter('all')
+                      setCompanyFilter('all')
+                      setSearch('')
+                    }}
+                  />
                   <select
                     className="filter-pill"
                     value={statusFilter}
@@ -5861,14 +6103,6 @@ function App() {
                         <em>{tab.count}</em>
                       </button>
                     ))}
-                  </div>
-                  <div className="view-btns">
-                    <button className="icon-btn" title="Visualização em grade">
-                      <Icon name="grid" size={14} />
-                    </button>
-                    <button className="icon-btn" title="Visualização em lista">
-                      <Icon name="list" size={14} />
-                    </button>
                   </div>
                 </div>
 
@@ -6051,12 +6285,6 @@ function App() {
                             </span>
                           </div>
                           <div className="foot-actions">
-                            <button className="round-btn" title="Copiar referência">
-                              <Icon name="link" size={14} />
-                            </button>
-                            <button className="round-btn" title="Vencimento">
-                              <Icon name="calendar" size={14} />
-                            </button>
                             {!isPaid(activeInvoice) && (
                               <button
                                 className="round-btn"
@@ -6143,16 +6371,16 @@ function App() {
                   <Stat
                     label="Em aberto"
                     value={brl(openPayables.reduce((sum, payable) => sum + payable.amount, 0))}
-                    note={`${openPayables.length} conta(s) a pagar`}
+                    note={`${plural(openPayables.length, 'conta', 'contas')} a pagar`}
                     icon="coins"
                     art
                   />
                   <Stat
                     label="Vencidas"
                     value={brl(overduePayables.reduce((sum, payable) => sum + payable.amount, 0))}
-                    note={`${overduePayables.length} conta(s)`}
+                    note={plural(overduePayables.length, 'conta', 'contas')}
                     tone={overduePayables.length ? 'neg' : 'pos'}
-                    icon="arrow"
+                    icon="warn"
                   />
                   <Stat
                     label="Próximos 7 dias"
@@ -6416,7 +6644,7 @@ function App() {
                       </div>
                       <strong>{brl(account.balance)}</strong>
                       <small>
-                        {account.movementCount} lançamento(s) · inicial {brl(account.openingBalance)}
+                        {plural(account.movementCount, 'lançamento', 'lançamentos')} · inicial {brl(account.openingBalance)}
                       </small>
                     </div>
                   ))}
@@ -6628,18 +6856,12 @@ function App() {
             </div>
 
             <div className="tabs-row">
-              <div className="segmented" role="tablist" aria-label="Pipeline comercial">
-                <button className="active" role="tab" aria-selected="true">
-                  Pipeline comercial
-                  <em>{quotes.length}</em>
-                </button>
-              </div>
+              <h2 className="section-title">
+                Pipeline comercial <em>{quotes.length}</em>
+              </h2>
               <div className="view-btns">
                 <button className="ghost" onClick={() => openCreate('company')}>
                   + Cliente
-                </button>
-                <button className="ghost" onClick={() => openQuote()}>
-                  + Orçamento
                 </button>
               </div>
             </div>
@@ -7167,10 +7389,10 @@ function App() {
             <MercadoLivreStrip onSynced={() => void loadAll()} />
             <div className="stats">
               <Stat label="Jobs ativos" value={String(openJobs.length)} note="na fila ou imprimindo" icon="printer" art />
-              <Stat label="Concluídos" value={String(liveJobs.length - openJobs.length)} note="finalizados" icon="check">
+              <Stat label="Concluídos" value={String(liveJobs.length - openJobs.length)} note="finalizados" icon="check" />
+              <Stat label="Filamento usado" value={`${decimal(filamentTotal, 0)} g`} note="acumulado" icon="cube">
                 <MiniBars values={liveJobs.map((job) => job.filamentUsed)} />
               </Stat>
-              <Stat label="Filamento usado" value={`${filamentTotal.toFixed(0)} g`} note="acumulado" icon="cube" />
               <Stat
                 label="Receita dos jobs"
                 value={brl(liveJobs.reduce((sum, job) => sum + job.sellPrice, 0))}
@@ -7182,7 +7404,7 @@ function App() {
               <div className="kpi">
                 <small>Em aberto (WIP)</small>
                 <strong>{openJobs.length}</strong>
-                <em>fora da fase final</em>
+                <em>{lateJobs ? `${lateJobs} com prazo vencido` : 'fora da fase final'}</em>
               </div>
               <div className="kpi">
                 <small>Lead time médio</small>
@@ -7200,10 +7422,30 @@ function App() {
                 <em>{liveJobs.filter((job) => job.stage === 'done').length} no total</em>
               </div>
             </div>
+            <div className="queue-order">
+              <span id="queue-order-label">Ordenar a fila por</span>
+              <div className="segmented" role="group" aria-labelledby="queue-order-label">
+                {QUEUE_ORDERS.map((item) => (
+                  <button
+                    key={item.value}
+                    type="button"
+                    aria-pressed={queueOrder === item.value}
+                    className={queueOrder === item.value ? 'active' : undefined}
+                    onClick={() => {
+                      setQueueOrder(item.value)
+                      saveQueueOrder(item.value)
+                    }}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
             <div className="kanban" aria-label="Kanban de produção">
               {JOB_STAGES.map((stage) => {
-                const columnJobs = liveJobs.filter(
-                  (job) => (job.stage || stageForStatus(job.status)) === stage.key,
+                const columnJobs = sortQueue(
+                  liveJobs.filter((job) => (job.stage || stageForStatus(job.status)) === stage.key),
+                  queueOrder,
                 )
                 return (
                   <section
@@ -7234,6 +7476,7 @@ function App() {
                         const items = jobChecklist.filter((item) => item.printJobId === job.id)
                         const doneItems = items.filter((item) => item.done).length
                         const position = stageIndex(job.stage)
+                        const due = dueTag(job)
                         return (
                           <article
                             key={job.id}
@@ -7278,6 +7521,12 @@ function App() {
                               </span>
                             </div>
                             <small>{job.customerName || 'Sem cliente'}</small>
+                            {(due || job.printer) && (
+                              <div className="kanban-tags">
+                                {due && <span className={`pill ${due.tone}`}>{due.label}</span>}
+                                {job.printer && <span>{job.printer}</span>}
+                              </div>
+                            )}
                             <div className="kanban-meta">
                               <span>{brl(job.sellPrice)}</span>
                               {items.length > 0 && (
@@ -7327,8 +7576,21 @@ function App() {
                 )}
                 {listedJobs.length ? (
                   <ul className="rows">
-                    {listedJobs.map((job) => {
+                    {queueGroups.flatMap((group) => [
+                      group.label && (
+                        <li key={group.key} className="queue-group">
+                          <strong>{group.label}</strong>
+                          <span>
+                            {plural(group.jobs.length, 'job', 'jobs')}
+                            {group.minutes > 0 && group.key !== 'closed'
+                              ? ` · ${decimal(group.minutes / 60, 1)} h de impressão`
+                              : ''}
+                          </span>
+                        </li>
+                      ),
+                      ...group.jobs.map((job) => {
                       const status = jobStatus(job.status)
+                      const due = dueTag(job)
                       return (
                         <li key={job.id}>
                           <button
@@ -7338,14 +7600,20 @@ function App() {
                             <span className="ava">{initials(job.name)}</span>
                             <span className="row-main">
                               <strong>{job.name}</strong>
-                              <small>{job.material || 'Material não definido'}</small>
+                              <small>
+                                {[job.printer, job.material || 'Material não definido']
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </small>
                             </span>
-                            <span className={`pill ${status.tone}`}>{status.label}</span>
+                            {due && <span className={`pill ${due.tone}`}>{due.label}</span>}
+                            {!due && <span className={`pill ${status.tone}`}>{status.label}</span>}
                             <span className="amount">{brl(job.sellPrice)}</span>
                           </button>
                         </li>
                       )
-                    })}
+                      }),
+                    ])}
                   </ul>
                 ) : (
                   <div className="list-empty">
@@ -7389,6 +7657,21 @@ function App() {
                     <div className="tiles">
                       <div className="tile">
                         <span>
+                          <small>Prazo</small>
+                          <strong>
+                            {activeJob.dueAt != null ? dateLabel(activeJob.dueAt) : 'Sem prazo'}
+                          </strong>
+                          {dueTag(activeJob)?.late && <em className="tile-note">{dueTag(activeJob)?.label}</em>}
+                        </span>
+                      </div>
+                      <div className="tile">
+                        <span>
+                          <small>Impressora</small>
+                          <strong>{activeJob.printer || 'Não definida'}</strong>
+                        </span>
+                      </div>
+                      <div className="tile">
+                        <span>
                           <small>Peças</small>
                           <strong>{activeJob.quantity ?? 1}</strong>
                         </span>
@@ -7396,7 +7679,7 @@ function App() {
                       <div className="tile">
                         <span>
                           <small>Filamento</small>
-                          <strong>{activeJob.filamentUsed.toFixed(0)} g</strong>
+                          <strong>{decimal(activeJob.filamentUsed, 0)} g</strong>
                         </span>
                       </div>
                       <div className="tile">
@@ -7408,7 +7691,7 @@ function App() {
                       <div className="tile">
                         <span>
                           <small>Volume</small>
-                          <strong>{activeJob.volumeUsed.toFixed(0)} cm³</strong>
+                          <strong>{decimal(activeJob.volumeUsed, 0)} cm³</strong>
                         </span>
                       </div>
                       <div className="tile">
@@ -7537,7 +7820,7 @@ function App() {
                                 <span>
                                   <small>{component.materialName}</small>
                                   <strong>
-                                    {component.quantity} {component.unit} · {brl(component.total)}
+                                    {qty(component.quantity)} {component.unit} · {brl(component.total)}
                                   </strong>
                                   <em>
                                     {short > 0
@@ -7561,7 +7844,7 @@ function App() {
                     <div className="stage-history">
                       <div className="calc-lines-head">
                         <span>Histórico de etapas</span>
-                        <em>{activeJobTimeline.length} registro(s)</em>
+                        <em>{plural(activeJobTimeline.length, 'registro', 'registros')}</em>
                       </div>
                       <ul>
                         {[...activeJobTimeline].reverse().map((slice) => (
@@ -7894,12 +8177,9 @@ function App() {
               <Stat
                 label="Abaixo do mínimo"
                 value={String(filamentLowStock.length)}
-                note="precisam de reposição"
-                tone={filamentLowStock.length ? 'neg' : 'pos'}
+                {...stockStatus(filamentMaterials)}
                 icon="warn"
-              >
-                <MiniBars values={filamentMaterials.map((material) => material.currentStock)} />
-              </Stat>
+              />
               <Stat label="Fornecedores" value={String(suppliers.length)} note="cadastrados" icon="users" />
               <Stat label="Valor em estoque" value={brl(filamentStockValue)} note="custo dos filamentos" icon="coins" />
             </div>
@@ -7928,7 +8208,7 @@ function App() {
                               {[material.brand, material.filamentType, material.finish, material.colorName]
                                 .filter(Boolean)
                                 .join(' · ') || 'Sem classificação'}{' '}
-                              · {material.currentStock} {material.unit}
+                              · {qty(material.currentStock)} {material.unit}
                             </small>
                             <span className="gauge" aria-hidden="true">
                               <span
@@ -7939,9 +8219,7 @@ function App() {
                               />
                             </span>
                           </span>
-                          <span className={`pill ${material.currentStock <= material.minimumStock ? 'overdue' : 'paid'}`}>
-                            {material.currentStock <= material.minimumStock ? 'Repor' : 'OK'}
-                          </span>
+                          <span className={`pill ${stockTag(material).tone}`}>{stockTag(material).label}</span>
                           <span className="amount">{brl(material.currentStock * material.costPerUnit)}</span>
                         </button>
                       </li>
@@ -7964,7 +8242,7 @@ function App() {
                         <small className="kicker">Material</small>
                         <h3>{activeMaterial.name}</h3>
                         <span className="chip-light">
-                          {activeMaterial.currentStock <= activeMaterial.minimumStock ? 'Repor' : 'Disponível'}
+                          {STOCK_CHIP[stockLevel(activeMaterial)]}
                         </span>
                         <p className="filament-meta">
                           {[activeMaterial.brand, activeMaterial.filamentType, activeMaterial.finish, activeMaterial.colorName]
@@ -7987,7 +8265,7 @@ function App() {
                         <span>
                           <small>Estoque atual</small>
                           <strong>
-                            {activeMaterial.currentStock} {activeMaterial.unit}
+                            {qty(activeMaterial.currentStock)} {activeMaterial.unit}
                           </strong>
                         </span>
                       </div>
@@ -7995,7 +8273,7 @@ function App() {
                         <span>
                           <small>Mínimo</small>
                           <strong>
-                            {activeMaterial.minimumStock} {activeMaterial.unit}
+                            {qty(activeMaterial.minimumStock)} {activeMaterial.unit}
                           </strong>
                         </span>
                       </div>
@@ -8012,7 +8290,7 @@ function App() {
                             <strong>
                               {brl(activeMaterial.spoolPrice)}
                               {activeMaterial.spoolWeightG
-                                ? ` · ${activeMaterial.spoolWeightG} g`
+                                ? ` · ${qty(activeMaterial.spoolWeightG)} g`
                                 : ''}
                             </strong>
                           </span>
@@ -8032,6 +8310,7 @@ function App() {
                         </span>
                       </div>
                     </div>
+                    <StockNote material={activeMaterial} />
                     <StockAdjustmentLog materialId={activeMaterial.id} version={adjustVersion} />
                     <div className="detail-foot">
                       <div className="foot-values">
@@ -8041,7 +8320,11 @@ function App() {
                         </span>
                         <span>
                           <small>Ponto de pedido</small>
-                          <strong>{activeMaterial.reorderPoint}</strong>
+                          <strong>
+                            {activeMaterial.reorderPoint
+                              ? `${qty(activeMaterial.reorderPoint)} ${activeMaterial.unit}`
+                              : 'Não definido'}
+                          </strong>
                         </span>
                       </div>
                       <div className="foot-actions">
@@ -8058,6 +8341,9 @@ function App() {
                           }
                         >
                           Ajustar saldo
+                        </button>
+                        <button className="tiny-btn" onClick={() => setLimitsOf(activeMaterial)}>
+                          Limites
                         </button>
                         <button className="pay-btn" onClick={() => openCreate('inventory')}>
                           Novo filamento
@@ -8142,15 +8428,17 @@ function App() {
                                 <small>
                                   {lot.materialName ?? 'Material removido'} ·{' '}
                                   {lot.status === 'received'
-                                    ? `${lot.remainingQuantity} de ${lot.quantity} ${lot.unit}`
+                                    ? `${qty(lot.remainingQuantity)} de ${qty(lot.quantity)} ${lot.unit}`
                                     : lot.status === 'ordered'
-                                      ? `${lot.quantity} ${lot.unit} · chega ${dateLabel(lot.expectedAt)}`
+                                      ? `${qty(lot.quantity)} ${lot.unit} · chega ${dateLabel(lot.expectedAt)}`
                                       : lot.status === 'depleted'
-                                        ? `${lot.quantity} ${lot.unit} · esgotado ${dateLabel(lot.depletedAt ?? lot.updatedAt)}`
-                                        : `${lot.quantity} ${lot.unit} · cancelado`}
+                                        ? `${qty(lot.quantity)} ${lot.unit} · esgotado ${dateLabel(lot.depletedAt ?? lot.updatedAt)}`
+                                        : `${qty(lot.quantity)} ${lot.unit} · cancelado`}
                                 </small>
                               </span>
-                              {lot.status === 'received' ? (
+                              {lot.blockedAt != null && lot.status === 'received' ? (
+                                <span className="pill overdue">Bloqueado</span>
+                              ) : lot.status === 'received' ? (
                                 <span className={`pill ${lot.remainingQuantity <= 0 ? 'overdue' : 'paid'}`}>
                                   {brl(lot.unitCost)}/{lot.unit}
                                 </span>
@@ -8187,7 +8475,10 @@ function App() {
                             </span>{' '}
                             <span className={`pill ${LOT_STATUS[activeLot.status].tone}`}>
                               {LOT_STATUS[activeLot.status].label}
-                            </span>
+                            </span>{' '}
+                            {activeLot.blockedAt != null && (
+                              <span className="pill overdue">Bloqueado</span>
+                            )}
                           </div>
                           <div className="parties">
                             <div className="party">
@@ -8202,8 +8493,7 @@ function App() {
                             <div className="party">
                               <small>Data da compra</small>
                               <div className="party-row">
-                                <span className="party-avatar">{dateLabel(activeLot.purchasedAt)}</span>
-                                <strong>{brl(activeLot.totalCost)}</strong>
+                                <strong>{dateLabel(activeLot.purchasedAt)}</strong>
                               </div>
                             </div>
                           </div>
@@ -8213,7 +8503,7 @@ function App() {
                             <span>
                               <small>Comprado</small>
                               <strong>
-                                {activeLot.quantity} {activeLot.unit}
+                                {qty(activeLot.quantity)} {activeLot.unit}
                               </strong>
                             </span>
                           </div>
@@ -8221,7 +8511,7 @@ function App() {
                             <span>
                               <small>Restante</small>
                               <strong>
-                                {activeLot.remainingQuantity} {activeLot.unit}
+                                {qty(activeLot.remainingQuantity)} {activeLot.unit}
                               </strong>
                             </span>
                           </div>
@@ -8250,19 +8540,29 @@ function App() {
                                 : ''}
                           Financeiro: {lotFinanceLabel(activeLot)}.
                         </p>
+                        {activeLot.blockedAt != null && activeLot.status === 'received' && (
+                          <div className="lot-blocked-banner" role="status">
+                            <strong>Lote bloqueado</strong> em {dateTimeLabel(activeLot.blockedAt)}:{' '}
+                            {activeLot.blockReasonLabel}
+                            {activeLot.blockNotes ? ` (${activeLot.blockNotes})` : ''}. Não será consumido
+                            até você liberar.
+                          </div>
+                        )}
                         {activeLot.notes && <p className="calc-hint">{activeLot.notes}</p>}
+                        <LotBlockLog lotId={activeLot.id} version={adjustVersion} />
                         <StockAdjustmentLog lotId={activeLot.id} version={adjustVersion} />
                         <div className="detail-foot">
                           <div className="foot-values">
                             <span>
                               <small>Consumido em</small>
                               <strong>
-                                {
+                                {plural(
                                   jobComponentConsumptions.filter(
                                     (row) => row.materialLotId === activeLot.id,
-                                  ).length
-                                }{' '}
-                                registro(s)
+                                  ).length,
+                                  'registro',
+                                  'registros',
+                                )}
                               </strong>
                             </span>
                             <span>
@@ -8284,6 +8584,12 @@ function App() {
                               <>
                                 {activeLot.status === 'received' && (
                                   <>
+                                    <button
+                                      className="tiny-btn"
+                                      onClick={() => setBlockingLot(activeLot)}
+                                    >
+                                      {activeLot.blockedAt != null ? 'Liberar lote' : 'Bloquear lote'}
+                                    </button>
                                     <button
                                       className="tiny-btn"
                                       onClick={() => setAdjusting({ kind: 'lot', lot: activeLot })}
@@ -8360,15 +8666,15 @@ function App() {
                   />
                   <Stat
                     label="Em estoque"
-                    value={`${Math.round(totalFilamentStock)} g`}
+                    value={`${qty(Math.round(totalFilamentStock))} g`}
                     note="soma dos filamentos"
                     icon="coins"
                   />
                   <Stat
                     label="Consumido 30d"
-                    value={`${Math.round(consumedLast30)} g`}
+                    value={`${qty(Math.round(consumedLast30))} g`}
                     note="saída pelos jobs"
-                    icon="arrow"
+                    icon="out"
                   />
                 </div>
                 <div className="by-type-layout">
@@ -8453,14 +8759,14 @@ function App() {
                           />
                         </span>
                         <small className="filament-card-stock">
-                          {Math.round(material.currentStock)} g
+                          {qty(Math.round(material.currentStock))} g
                           {material.minimumStock
-                            ? ` · mín. ${Math.round(material.minimumStock)} g`
+                            ? ` · mín. ${qty(Math.round(material.minimumStock))} g`
                             : ''}
                         </small>
                       </span>
-                      {material.currentStock <= material.minimumStock && (
-                        <span className="pill overdue">Repor</span>
+                      {stockLevel(material) !== 'ok' && (
+                        <span className={`pill ${stockTag(material).tone}`}>{stockTag(material).label}</span>
                       )}
                     </button>
                   ))}
@@ -8744,7 +9050,7 @@ function App() {
                   <Stat
                     label="Produtos prontos"
                     value={String(finishedStock.filter((item) => item.onHand > 0).length)}
-                    note={`${qty(finishedStock.reduce((sum, item) => sum + Math.max(item.onHand, 0), 0))} peça(s) em estoque`}
+                    note={`${plural(finishedStock.reduce((sum, item) => sum + Math.max(item.onHand, 0), 0), 'peça', 'peças')} em estoque`}
                     icon="cube"
                     art
                   />
@@ -8795,8 +9101,7 @@ function App() {
                   <Stat
                     label="Abaixo do mínimo"
                     value={String(aggregateLowStock.length)}
-                    note="precisam de reposição"
-                    tone={aggregateLowStock.length ? 'neg' : 'pos'}
+                    {...stockStatus(aggregateMaterials)}
                     icon="warn"
                   />
                   <Stat
@@ -8834,13 +9139,11 @@ function App() {
                                 <small>
                                   {[material.supplier, material.location].filter(Boolean).join(' · ') ||
                                     'Sem fornecedor ou localização'}{' '}
-                                  · {material.currentStock} {material.unit}
+                                  · {qty(material.currentStock)} {material.unit}
                                 </small>
                               </span>
-                              <span
-                                className={`pill ${material.currentStock <= material.minimumStock ? 'overdue' : 'paid'}`}
-                              >
-                                {material.currentStock <= material.minimumStock ? 'Repor' : 'OK'}
+                              <span className={`pill ${stockTag(material).tone}`}>
+                                {stockTag(material).label}
                               </span>
                               <span className="amount">
                                 {brl(material.currentStock * material.costPerUnit)}
@@ -8866,9 +9169,7 @@ function App() {
                             <small className="kicker">Item agregado</small>
                             <h3>{activeAggregate.name}</h3>
                             <span className="chip-light">
-                              {activeAggregate.currentStock <= activeAggregate.minimumStock
-                                ? 'Repor'
-                                : 'Disponível'}
+                              {STOCK_CHIP[stockLevel(activeAggregate)]}
                             </span>
                             <p className="filament-meta">
                               {activeAggregate.location || 'Sem localização definida'}
@@ -8891,7 +9192,7 @@ function App() {
                             <span>
                               <small>Estoque atual</small>
                               <strong>
-                                {activeAggregate.currentStock} {activeAggregate.unit}
+                                {qty(activeAggregate.currentStock)} {activeAggregate.unit}
                               </strong>
                             </span>
                           </div>
@@ -8899,7 +9200,7 @@ function App() {
                             <span>
                               <small>Mínimo</small>
                               <strong>
-                                {activeAggregate.minimumStock} {activeAggregate.unit}
+                                {qty(activeAggregate.minimumStock)} {activeAggregate.unit}
                               </strong>
                             </span>
                           </div>
@@ -8921,12 +9222,21 @@ function App() {
                             </span>
                           </div>
                         </div>
+                        <StockNote material={activeAggregate} />
                         <div className="detail-foot">
                           <div className="foot-values">
                             <span>
                               <small>Valor em estoque</small>
                               <strong>
                                 {brl(activeAggregate.currentStock * activeAggregate.costPerUnit)}
+                              </strong>
+                            </span>
+                            <span>
+                              <small>Ponto de pedido</small>
+                              <strong>
+                                {activeAggregate.reorderPoint
+                                  ? `${qty(activeAggregate.reorderPoint)} ${activeAggregate.unit}`
+                                  : 'Não definido'}
                               </strong>
                             </span>
                             <span>
@@ -8953,6 +9263,9 @@ function App() {
                               }
                             >
                               Ajustar saldo
+                            </button>
+                            <button className="tiny-btn" onClick={() => setLimitsOf(activeAggregate)}>
+                              Limites
                             </button>
                             <button className="pay-btn" onClick={() => openCreate('aggregate')}>
                               Novo agregado
@@ -9064,6 +9377,34 @@ function App() {
         />
       )}
 
+      {blockingLot && (
+        <LotBlockModal
+          lot={blockingLot}
+          onClose={() => setBlockingLot(null)}
+          onSaved={async (message) => {
+            setNotice(message)
+            setAdjustVersion((value) => value + 1)
+            await loadAll()
+          }}
+        />
+      )}
+
+      {limitsOf && (
+        <StockLimitsModal
+          material={limitsOf}
+          onClose={() => setLimitsOf(null)}
+          onSave={async (limits) => {
+            await request(`/api/materials/${limitsOf.id}`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(limits),
+            })
+            setNotice(`Limites de ${limitsOf.name} salvos.`)
+            await loadAll()
+          }}
+        />
+      )}
+
       {receivingLot && (
         <ReceiveLotModal
           lot={receivingLot}
@@ -9085,6 +9426,7 @@ function App() {
           job={editingJob}
           products={products}
           materials={materials}
+          printers={printers}
           onClose={() => setEditingJob(null)}
           onSaved={async (message) => {
             setNotice(message)
@@ -9222,6 +9564,7 @@ function App() {
               label: `${product.name} · ${brl(product.sellPrice)}`,
             }))}
           products={products}
+          printers={printers}
           title={
             modalKey === 'supply' && editingSupply
               ? 'Editar insumo'
@@ -9243,6 +9586,7 @@ function App() {
                   // Saldo não se edita aqui: use "Ajustar saldo" (fica registrado com motivo).
                   __hide: 'current_stock',
                   minimum_stock: numberText(editingSupply.minimumStock),
+                  reorder_point: numberText(editingSupply.reorderPoint || null),
                   cost_per_unit: numberText(editingSupply.costPerUnit),
                   supplier: editingSupply.supplier ?? '',
                   location: editingSupply.location ?? '',
@@ -9293,18 +9637,27 @@ function App() {
             : undefined
           if (!quote || !company?.phone) return null
           return (
-            <WhatsAppComposer
-              phone={company.phone}
-              quoteId={quote.id}
-              companyId={company.id}
-              values={{
-                cliente: company.name,
-                orcamento: quote.number,
-                total: brl(quote.total),
-                validade: quote.validUntil ? dateLabel(quote.validUntil) : 'sem data',
+            <ErrorBoundary
+              onFail={() => {
+                setWhatsappQuoteId(null)
+                setError('A janela do WhatsApp não abriu. Recarregue a página e tente de novo.')
               }}
-              onClose={() => setWhatsappQuoteId(null)}
-            />
+            >
+              <Suspense fallback={null}>
+                <WhatsAppComposer
+                  phone={company.phone}
+                  quoteId={quote.id}
+                  companyId={company.id}
+                  values={{
+                    cliente: company.name,
+                    orcamento: quote.number,
+                    total: brl(quote.total),
+                    validade: quote.validUntil ? dateLabel(quote.validUntil) : 'sem data',
+                  }}
+                  onClose={() => setWhatsappQuoteId(null)}
+                />
+              </Suspense>
+            </ErrorBoundary>
           )
         })()}
 
@@ -9342,4 +9695,18 @@ function App() {
   )
 }
 
-createRoot(document.getElementById('root')!).render(<App />)
+// Página aberta desde antes de uma atualização: a parte que ela tenta baixar já não
+// existe no servidor. Recarrega uma vez para pegar a versão nova.
+window.addEventListener('vite:preloadError', (event) => {
+  const last = Number(sessionStorage.getItem('erp-recarregou') ?? 0)
+  if (Date.now() - last < 60_000) return
+  event.preventDefault()
+  sessionStorage.setItem('erp-recarregou', String(Date.now()))
+  window.location.reload()
+})
+
+createRoot(document.getElementById('root')!).render(
+  <ErrorBoundary>
+    <App />
+  </ErrorBoundary>,
+)

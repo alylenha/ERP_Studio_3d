@@ -20,7 +20,13 @@ export function readTheme(): Theme {
 }
 
 export function applyTheme(theme: Theme) {
+  // Sem isto, todas as transições de cor disparam juntas e a troca fica borrada.
+  const still = document.createElement('style')
+  still.textContent = '*,*::before,*::after{transition:none!important}'
+  document.head.append(still)
   document.documentElement.dataset.theme = theme
+  void getComputedStyle(document.body).color
+  requestAnimationFrame(() => still.remove())
   document.documentElement.style.colorScheme = theme
   try {
     localStorage.setItem(THEME_STORAGE_KEY, theme)

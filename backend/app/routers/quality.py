@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from ..auth import current_user
 from ..db import db_dep
 from ..filament_usage import consume_fifo, release_nonconformance_usage
-from ..job_changes import is_cancelled
+from ..job_changes import is_cancelled, printer_from
 from ..quality import (
     DEFECTS,
     DISPOSITIONS,
@@ -205,7 +205,7 @@ async def create_nonconformance(
     job_id = body.get("print_job_id") if isinstance(body.get("print_job_id"), str) else None
     if job_id:
         job = conn.execute(
-            "SELECT id, stage, status, completed_at, material_id FROM print_jobs "
+            "SELECT id, stage, status, completed_at, material_id, printer FROM print_jobs "
             "WHERE id = ? AND owner_sub = ?",
             (job_id, owner),
         ).fetchone()
@@ -227,6 +227,10 @@ async def create_nonconformance(
     if quantity is None or quantity < 0 or grams is None or grams < 0 or hours is None or hours < 0:
         return error("Quantidade, gramas e horas não podem ser negativas.")
     values = {field: _clip(body.get(field), limit) for field, limit in TEXT_FIELDS.items()}
+    # Impressora em branco: vale a do job, para cruzar defeito × impressora.
+    values["printer"] = printer_from(conn, owner, values["printer"]) or (
+        job["printer"] if job else None
+    )
     missing = _missing_failure_data(phase, values["details"], hours, grams)
     if missing:
         return error(missing)

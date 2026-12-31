@@ -3,7 +3,7 @@ import type {
   Material,
   Product,
 } from '../shared/types'
-import { toNumber } from './number'
+import { decimal, qty, toNumber } from './number'
 import {
   PRICING_DEFAULT_LIMITS,
   PRICING_DEFAULT_NUMBER_KEYS,
@@ -602,7 +602,7 @@ function StockSearch({
                 <>
                   <strong>{option.material.name}</strong>
                   <small>
-                    {option.material.currentStock} {option.material.unit} em estoque ·{' '}
+                    {qty(option.material.currentStock)} {option.material.unit} em estoque ·{' '}
                     {brl(option.material.costPerUnit)}/{option.material.unit}
                   </small>
                 </>
@@ -1270,11 +1270,11 @@ export function PricingCalculator({
           <span className="kicker">{result.isManualPrice ? 'Preço de venda (manual)' : 'Preço sugerido'}</span>
           <strong className="calc-price">{brl(result.salePrice)}</strong>
           <span className={`calc-margin ${result.profitPerPiece < 0 ? 'neg' : ''}`}>
-            lucro {brl(result.profitPerPiece)} / peça · margem {result.effectiveMarginPct.toFixed(1)}%
+            lucro {brl(result.profitPerPiece)} / peça · margem {decimal(result.effectiveMarginPct, 1)}%
           </span>
           {result.isManualPrice && (
             <span className="calc-margin calc-suggested-ref">
-              sugerido pela margem de {inputs.marginPct.toFixed(1).replace('.', ',')}%:{' '}
+              sugerido pela margem de {decimal(inputs.marginPct, 1)}%:{' '}
               {result.suggestedPrice > 0 ? brl(result.suggestedPrice) : '—'}
             </span>
           )}
@@ -1297,7 +1297,7 @@ export function PricingCalculator({
         <label className="calc-slider">
           <span>
             {result.isManualPrice ? 'Margem com o preço manual' : 'Margem de lucro desejada'}
-            <em>{sliderMargin.toFixed(1).replace('.', ',')}%</em>
+            <em>{decimal(sliderMargin, 1)}%</em>
           </span>
           <input
             type="range"
@@ -1351,7 +1351,7 @@ export function PricingCalculator({
           </span>
           <span>
             <small>Taxas + impostos</small>
-            <strong>{result.chargesPct.toFixed(1)}%</strong>
+            <strong>{decimal(result.chargesPct, 1)}%</strong>
           </span>
         </div>
 

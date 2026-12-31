@@ -16,7 +16,7 @@
 
 .settings-card h2 {
   margin: 0 0 10px;
-  font-size: 14px;
+  font-size: 0.875rem;
   font-weight: 600;
   color: var(--ink);
 }
@@ -32,7 +32,7 @@
   gap: 16px;
   padding: 10px 0;
   border-top: 1px solid var(--line);
-  font-size: 13px;
+  font-size: var(--text-md);
 }
 
 .settings-label {
@@ -47,7 +47,7 @@
 
 .settings-hint {
   margin: 14px 0 0;
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--muted);
 }
 
@@ -57,7 +57,7 @@
   border-radius: 14px;
   background: var(--fill-2);
   color: var(--ink);
-  font-size: 13px;
+  font-size: var(--text-md);
 }
 
 .settings-actions {
@@ -87,7 +87,7 @@
 
 .settings-theme small {
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: var(--text-sm);
 }
 
 .settings-theme:hover {

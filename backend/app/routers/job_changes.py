@@ -1,8 +1,8 @@
 """Editar, cancelar e reativar jobs com trilha de auditoria.
 
 Paridade com src/worker/job-changes.ts. Regras:
-- editar produto, quantidade, filamento, gramas, tempo, custo, preço, prioridade
-  e nome grava o antes/depois em `job_changes`;
+- editar produto, quantidade, filamento, gramas, tempo, custo, preço, prioridade,
+  prazo, impressora e nome grava o antes/depois em `job_changes`;
 - trocar o produto troca a ficha de agregados (× peças); mudar só a quantidade
   escala a ficha que o job já tinha;
 - job em Finalizados já deu baixa: a edição desfaz e refaz a baixa;
@@ -33,9 +33,11 @@ from ..job_changes import (
     PRIORITY_LABELS,
     actor_name,
     diff_job,
+    due_from,
     is_cancelled,
     job_impact,
     map_change,
+    printer_from,
     record_change,
 )
 from ..stages import stage_for_status, status_for_stage
@@ -47,7 +49,7 @@ router = APIRouter()
 JOB_SELECT = (
     "SELECT id, name, description, status, stage, priority, product_id, quantity, material_id, "
     "material, filament_used, print_time, cost_price, sell_price, quote_id, cancelled_at, "
-    "cancel_reason FROM print_jobs WHERE id = ? AND owner_sub = ?"
+    "cancel_reason, due_at, printer FROM print_jobs WHERE id = ? AND owner_sub = ?"
 )
 
 
@@ -135,6 +137,12 @@ async def revise_job(
         if priority not in PRIORITY_LABELS:
             return error("Prioridade inválida.")
         after["priority"] = priority
+    if "due_at" in body:
+        after["due_at"], problem = due_from(body.get("due_at"))
+        if problem:
+            return error(problem)
+    if "printer" in body:
+        after["printer"] = printer_from(conn, owner, body.get("printer"))
     if "product_id" in body:
         product_id = text(body.get("product_id"))
         if product_id:
@@ -186,7 +194,7 @@ async def revise_job(
     conn.execute(
         "UPDATE print_jobs SET name = ?, description = ?, priority = ?, product_id = ?, "
         "quantity = ?, material_id = ?, material = ?, filament_used = ?, print_time = ?, "
-        "cost_price = ?, sell_price = ?, updated_at = ? WHERE id = ? AND owner_sub = ?",
+        "cost_price = ?, sell_price = ?, due_at = ?, printer = ?, updated_at = ? WHERE id = ? AND owner_sub = ?",
         (
             merged["name"],
             merged["description"],
@@ -199,6 +207,8 @@ async def revise_job(
             merged["print_time"],
             merged["cost_price"],
             merged["sell_price"],
+            merged["due_at"],
+            merged["printer"],
             now,
             job_id,
             owner,

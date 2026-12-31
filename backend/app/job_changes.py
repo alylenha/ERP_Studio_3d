@@ -10,9 +10,10 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import datetime, timezone
 from typing import Any
 
-from .routers._common import new_id
+from .routers._common import new_id, num, start_of_today_br, text
 
 CANCELLED_STATUS = "cancelled"
 CANCEL_CONFIRMATION = "cancelar"
@@ -28,12 +29,53 @@ TRACKED_FIELDS: list[tuple[str, str]] = [
     ("cost_price", "Custo de produção"),
     ("sell_price", "Preço de venda"),
     ("priority", "Prioridade"),
+    ("due_at", "Prazo"),
+    ("printer", "Impressora"),
     ("description", "Descrição"),
 ]
 
 PRIORITY_LABELS = {"low": "Baixa", "normal": "Normal", "high": "Alta", "urgent": "Urgente"}
 
 NUMERIC_FIELDS = {"quantity", "filament_used", "print_time", "cost_price", "sell_price"}
+
+
+PRINTER_MAX = 80
+
+
+def day_label(value: Any) -> str:
+    """dd/mm/aaaa no horário de Brasília."""
+    return datetime.fromtimestamp((float(value) - 3 * 3_600_000) / 1000, timezone.utc).strftime(
+        "%d/%m/%Y"
+    )
+
+
+def due_from(value: Any) -> tuple[int | None, str | None]:
+    """Prazo do job: dia em ms (guardado como meia-noite de Brasília) ou vazio."""
+    if value is None or value == "":
+        return None, None
+    parsed = num(value)
+    # 2000 a 2100: fora disso é digitação errada, e o ano 2 viraria "atrasado".
+    if parsed is None or not 946_684_800_000 <= parsed <= 4_102_444_800_000:
+        return None, "Prazo inválido. Confira a data."
+    return start_of_today_br(parsed), None
+
+
+def printer_from(conn: sqlite3.Connection, owner: str, value: Any) -> str | None:
+    """Nome da impressora. "a1  mini" vira "A1 Mini" se já existir escrito assim.
+
+    Sem isso a mesma máquina apareceria duas vezes na fila e nas causas de falha.
+    """
+    name = " ".join((text(value) or "").split())[:PRINTER_MAX].strip()
+    if not name:
+        return None
+    for table in ("print_jobs", "nonconformances"):
+        for row in conn.execute(
+            f"SELECT DISTINCT printer FROM {table} WHERE owner_sub = ? AND printer IS NOT NULL",
+            (owner,),
+        ):
+            if " ".join(str(row["printer"]).split()).casefold() == name.casefold():
+                return row["printer"]
+    return name
 
 
 def is_cancelled(status: Any) -> bool:
@@ -67,6 +109,8 @@ def _display(conn: sqlite3.Connection, owner: str, field: str, value: Any) -> st
         return f"R$ {float(value):.2f}".replace(".", ",")
     if field in NUMERIC_FIELDS:
         return f"{float(value):g}"
+    if field == "due_at":
+        return day_label(value)
     if field == "priority":
         return PRIORITY_LABELS.get(str(value), str(value))
     return str(value)

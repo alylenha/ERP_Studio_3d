@@ -12,6 +12,7 @@ import {
   replaceFinishingItems,
   type PricingInputs,
 } from './pricing'
+import { decimal } from './number'
 
 type DefaultsState = { defaults: PricingDefaults | null; updatedAt: number | null }
 
@@ -374,7 +375,7 @@ function PricingDefaultsEditor({
           </span>
           <span>
             <small>Taxas + impostos</small>
-            <strong>{preview.charges.toFixed(1).replace('.', ',')}%</strong>
+            <strong>{decimal(preview.charges, 1)}%</strong>
           </span>
         </div>
 

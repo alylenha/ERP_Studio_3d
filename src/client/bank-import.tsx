@@ -16,6 +16,7 @@ import {
   type ParsedStatement,
   type Table,
 } from './bank-statement'
+import { plural } from './number'
 import './bank-import.css'
 
 // Financeiro › Conciliação. À esquerda: caixa, banco e arquivo do extrato; à
@@ -299,7 +300,7 @@ function Duplicates({
   return (
     <div className="bank-duplicates">
       <p>
-        <strong>{items.length} lançamento(s) parecem estar duas vezes neste caixa:</strong> um que já
+        <strong>{plural(items.length, 'lançamento parece', 'lançamentos parecem')} estar duas vezes neste caixa:</strong> um que já
         existia e outro criado pela importação antiga do extrato. Confira os pares antes de juntar.
       </p>
       {open && (
@@ -347,13 +348,13 @@ function Duplicates({
             onClick={() => {
               if (
                 window.confirm(
-                  `Apagar do caixa ${chosen.length} lançamento(s) repetido(s)? Os originais ficam e são conciliados com o extrato.`,
+                  `Apagar do caixa ${plural(chosen.length, 'lançamento repetido', 'lançamentos repetidos')}? Os originais ficam e são conciliados com o extrato.`,
                 )
               )
                 onMerge(chosen.map((item) => item.lineId))
             }}
           >
-            Juntar {chosen.length} par(es)
+            Juntar {plural(chosen.length, 'par', 'pares')}
           </button>
         )}
       </div>
@@ -521,7 +522,7 @@ export function BankImportView({
         })),
       })
       const known = body.skipped ? ` ${body.skipped} já estavam carregadas.` : ''
-      return `${body.imported} linha(s) nova(s) para conciliar.${known}`
+      return `${plural(body.imported, 'linha nova', 'linhas novas')} para conciliar.${known}`
     })
     if (!done) return
     clearFile()
@@ -532,7 +533,7 @@ export function BankImportView({
     run(async () => {
       const body = await post<{ reconciled: number }>('/api/bank-lines/reconcile', { links })
       setOpenLineId(null)
-      return `${body.reconciled} linha(s) conciliada(s).`
+      return `${plural(body.reconciled, 'linha conciliada', 'linhas conciliadas')}.`
     })
 
   const release = (line: BankLine) =>
@@ -553,7 +554,7 @@ export function BankImportView({
         })),
       })
       setOpenLineId(null)
-      return `${body.settled} conta(s) criada(s), baixada(s) no caixa e conciliada(s).`
+      return `${plural(body.settled, 'conta criada, baixada no caixa e conciliada', 'contas criadas, baixadas no caixa e conciliadas')}.`
     })
 
   const merge = (lineIds: string[]) =>
@@ -563,7 +564,7 @@ export function BankImportView({
         line_ids: lineIds,
         confirmation: 'apagar',
       })
-      return `${body.merged} lançamento(s) repetido(s) removido(s) do caixa.`
+      return `${plural(body.merged, 'lançamento repetido removido', 'lançamentos repetidos removidos')} do caixa.`
     })
 
   async function createParty(type: Party['type'], name: string) {
@@ -597,8 +598,8 @@ export function BankImportView({
         { method: 'DELETE' },
       )
       return body.removed
-        ? `Extrato removido, com ${body.removed} lançamento(s) que ele tinha criado no caixa.`
-        : `Extrato removido (${body.lines} linha(s)). O caixa não mudou.`
+        ? `Extrato removido, com ${plural(body.removed, 'lançamento', 'lançamentos')} que ele tinha criado no caixa.`
+        : `Extrato removido (${plural(body.lines, 'linha', 'linhas')}). O caixa não mudou.`
     })
   }
 
@@ -750,7 +751,7 @@ export function BankImportView({
 
         {parsed && parsed.lines.length > 0 && (
           <button className="pay-btn bank-load" disabled={busy} onClick={() => void loadStatement()}>
-            Carregar {parsed.lines.length} linha(s) para conciliar
+            Carregar {plural(parsed.lines.length, 'linha', 'linhas')} para conciliar
           </button>
         )}
         {error && <p className="bank-error">{error}</p>}
@@ -764,7 +765,7 @@ export function BankImportView({
                   <span title={item.fileName ?? undefined}>
                     <strong>{item.fileName || PROFILES.find((p) => p.id === item.profile)?.label}</strong>
                     <small>
-                      {day(item.periodStart)} a {day(item.periodEnd)} · {item.importedCount} linha(s) ·{' '}
+                      {day(item.periodStart)} a {day(item.periodEnd)} · {plural(item.importedCount, 'linha', 'linhas')} ·{' '}
                       <em className="pos">+{brl(item.totalIn)}</em> <em className="neg">−{brl(item.totalOut)}</em>
                     </small>
                   </span>
@@ -796,7 +797,7 @@ export function BankImportView({
               {!lines.length
                 ? 'Nenhum extrato carregado'
                 : pending.length
-                  ? `${pending.length} linha(s) do extrato para conciliar`
+                  ? `${plural(pending.length, 'linha', 'linhas')} do extrato para conciliar`
                   : 'Extrato todo conciliado'}
             </h3>
             <p className="bank-counts">Só concilia com lançamento já baixado no caixa.</p>
@@ -984,7 +985,7 @@ export function BankImportView({
                   )
                 }
               >
-                Conciliar {suggested.length} sugestão(ões)
+                Conciliar {plural(suggested.length, 'sugestão', 'sugestões')}
               </button>
             </div>
           </div>

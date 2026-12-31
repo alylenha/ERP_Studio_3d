@@ -18,7 +18,7 @@ from fastapi import APIRouter, Depends
 from ..auth import current_user
 from ..db import db_dep
 from . import ai as ai_router
-from ._common import error, now_ms, start_of_today_br
+from ._common import MATERIAL_STOCK_EXTRAS, error, now_ms, start_of_today_br, stock_level
 
 router = APIRouter()
 
@@ -96,24 +96,32 @@ def _material_label(row: sqlite3.Row) -> str:
     return f"{name} {color}" if color and str(color).lower() not in name.lower() else name
 
 
+def _available(row: sqlite3.Row) -> float:
+    """Saldo que dá para usar: o do estoque menos os lotes bloqueados."""
+    return max(0.0, float(row["current_stock"] or 0) - float(row["blocked_stock"] or 0))
+
+
+def _held(row: sqlite3.Row) -> str:
+    blocked = float(row["blocked_stock"] or 0)
+    return f", fora {qty(blocked)} em lote bloqueado" if blocked > 0 else ""
+
+
 # -------------------------------------------------------------------- regras
 
 
 def stock_alerts(conn: sqlite3.Connection, owner: str, now: int) -> list[dict]:
     alerts: list[dict] = []
     materials = conn.execute(
-        "SELECT id, name, color_name, category, unit, current_stock, minimum_stock "
-        "FROM materials WHERE owner_sub = ? ORDER BY name",
+        "SELECT id, name, color_name, category, unit, current_stock, minimum_stock, "
+        f"reorder_point, {MATERIAL_STOCK_EXTRAS} FROM materials m WHERE owner_sub = ? ORDER BY name",
         (owner,),
     ).fetchall()
 
-    empty = [m for m in materials if float(m["minimum_stock"] or 0) > 0 and float(m["current_stock"] or 0) <= 0]
-    low = [
-        m
-        for m in materials
-        if float(m["minimum_stock"] or 0) > 0
-        and 0 < float(m["current_stock"] or 0) <= float(m["minimum_stock"] or 0)
-    ]
+    # Um item aparece em um alerta só, no mais grave.
+    level = {m["id"]: stock_level(m) for m in materials}
+    empty = [m for m in materials if level[m["id"]] == "empty"]
+    low = [m for m in materials if level[m["id"]] == "low"]
+    reorder = [m for m in materials if level[m["id"]] == "reorder"]
     if empty:
         alerts.append(
             _alert(
@@ -121,8 +129,8 @@ def stock_alerts(conn: sqlite3.Connection, owner: str, now: int) -> list[dict]:
                 "estoque",
                 "critical",
                 f"{plural(len(empty), 'item zerado', 'itens zerados')} no estoque",
-                "Itens com estoque mínimo definido que chegaram a zero. Jobs que dependem deles param.",
-                [f"{_material_label(m)}: 0 {m['unit']}" for m in empty],
+                "Itens acompanhados sem saldo para usar. Jobs que dependem deles param.",
+                [f"{_material_label(m)}: 0 {m['unit']}{_held(m)}" for m in empty],
                 "inventory",
             )
         )
@@ -135,9 +143,27 @@ def stock_alerts(conn: sqlite3.Connection, owner: str, now: int) -> list[dict]:
                 f"{plural(len(low), 'item', 'itens')} no mínimo ou abaixo",
                 "Hora de repor antes que zere.",
                 [
-                    f"{_material_label(m)}: {qty(m['current_stock'])} {m['unit']} "
-                    f"(mínimo {qty(m['minimum_stock'])})"
+                    f"{_material_label(m)}: {qty(_available(m))} {m['unit']} "
+                    f"(mínimo {qty(m['minimum_stock'])}){_held(m)}"
                     for m in low
+                ],
+                "inventory",
+            )
+        )
+    if reorder:
+        alerts.append(
+            _alert(
+                "stock-reorder",
+                "estoque",
+                "warning",
+                f"{plural(len(reorder), 'item', 'itens')} no ponto de pedido",
+                "Compre agora para chegar antes do mínimo. Já conta o que está a caminho.",
+                [
+                    f"{_material_label(m)}: {qty(_available(m))} {m['unit']} "
+                    f"(ponto de pedido {qty(m['reorder_point'])})"
+                    + (f", {qty(m['on_order'])} a caminho" if float(m["on_order"] or 0) > 0 else "")
+                    + _held(m)
+                    for m in reorder
                 ],
                 "inventory",
             )
@@ -159,11 +185,11 @@ def stock_alerts(conn: sqlite3.Connection, owner: str, now: int) -> list[dict]:
         if material is None:
             continue
         need = float(row["grams"] or 0)
-        have = float(material["current_stock"] or 0)
+        have = _available(material)
         if need > have:
             short.append(
                 f"{_material_label(material)}: fila pede {qty(need)} g, há {qty(have)} g "
-                f"({plural(int(row['jobs']), 'job', 'jobs')})"
+                f"({plural(int(row['jobs']), 'job', 'jobs')}){_held(material)}"
             )
     if short:
         alerts.append(
@@ -386,10 +412,56 @@ def finance_alerts(conn: sqlite3.Connection, owner: str, now: int) -> list[dict]
 def operations_alerts(conn: sqlite3.Connection, owner: str, now: int) -> list[dict]:
     alerts: list[dict] = []
     jobs = conn.execute(
-        "SELECT name, status, priority, customer_name, created_at, updated_at FROM print_jobs "
-        "WHERE owner_sub = ? ORDER BY created_at",
+        "SELECT name, status, priority, customer_name, created_at, updated_at, due_at, printer, "
+        "ml_order_id, stage FROM print_jobs WHERE owner_sub = ? ORDER BY created_at",
         (owner,),
     ).fetchall()
+    # Pedido do Mercado Livre já tem o próprio alerta de despacho.
+    today = start_of_today_br(now)
+    dated = sorted(
+        (
+            j
+            for j in jobs
+            if j["due_at"] is not None
+            and not j["ml_order_id"]
+            and j["stage"] != "done"
+            and str(j["status"] or "").lower() not in DONE_JOB
+            and j["due_at"] <= today + DAY_MS
+        ),
+        key=lambda j: j["due_at"],
+    )
+    late = [j for j in dated if j["due_at"] < today]
+    due = [j for j in dated if j["due_at"] >= today]
+
+    def due_line(job: sqlite3.Row) -> str:
+        return f"{job['name']}: prazo {day(job['due_at'])}" + (
+            f", {job['printer']}" if job["printer"] else ""
+        )
+
+    if late:
+        alerts.append(
+            _alert(
+                "ops-jobs-late",
+                "operacoes",
+                "critical",
+                plural(len(late), "job atrasado", "jobs atrasados"),
+                "O prazo passou e o job ainda não terminou.",
+                [due_line(j) for j in late],
+                "production",
+            )
+        )
+    if due:
+        alerts.append(
+            _alert(
+                "ops-jobs-due",
+                "operacoes",
+                "warning",
+                plural(len(due), "job vence até amanhã", "jobs vencem até amanhã"),
+                "Confira se a impressora dá conta do prazo.",
+                [due_line(j) for j in due],
+                "production",
+            )
+        )
     failed = [j for j in jobs if str(j["status"] or "").lower() in FAILED_JOB]
     if failed:
         alerts.append(

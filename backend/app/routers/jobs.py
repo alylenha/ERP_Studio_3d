@@ -18,7 +18,14 @@ from ..component_usage import (
 from ..db import db_dep
 from ..kits import JOB_MESSAGE, is_kit
 from ..filament_usage import material_label, release_job_usage, sync_job_usage
-from ..job_changes import actor_name, diff_job, is_cancelled, record_change
+from ..job_changes import (
+    actor_name,
+    diff_job,
+    due_from,
+    is_cancelled,
+    printer_from,
+    record_change,
+)
 from ..stages import (
     BACKWARD_STAGE_CONFIRMATION,
     is_backward_move,
@@ -45,7 +52,7 @@ router = APIRouter()
 JOB_FIELDS = (
     "name, description, status, stage, priority, material, material_id, filament_used, print_time, "
     "volume_used, final_weight, sell_price, cost_price, customer_name, product_id, company_id, "
-    "started_at, completed_at, created_at, updated_at"
+    "started_at, completed_at, created_at, updated_at, due_at, printer"
 )
 
 JOB_COLUMNS = f"id, {JOB_FIELDS}, quantity, quote_id, cancelled_at, cancel_reason"
@@ -89,6 +96,8 @@ def map_job(row: sqlite3.Row) -> dict:
         "quoteId": row["quote_id"],
         "cancelledAt": row["cancelled_at"],
         "cancelReason": row["cancel_reason"],
+        "dueAt": row["due_at"],
+        "printer": row["printer"],
     }
 
 
@@ -210,6 +219,10 @@ async def create_job(
     job_id = new_id()
     status = body.get("status") or "pending"
     stage = body.get("stage") if is_job_stage(body.get("stage")) else stage_for_status(status)
+    if not body.get("status"):
+        # Criado direto em uma fase: sem isso um job em Finalizados ficava "pendente"
+        # e continuava contando como fila nos alertas.
+        status = status_for_stage(stage)
     product_id = text(body.get("product_id"))
     material_id = text(body.get("material_id"))
     filament_used = num(body.get("filament_used"), 0.0) or 0.0
@@ -219,6 +232,10 @@ async def create_job(
         return error(NEGATIVE_MESSAGE)
     if is_kit(conn, owner, product_id):
         return error(JOB_MESSAGE)
+    due_at, problem = due_from(body.get("due_at"))
+    if problem:
+        return error(problem)
+    printer = printer_from(conn, owner, body.get("printer"))
     # O produto já traz o filamento e o peso da peça; o job guarda a foto de ambos.
     if product_id:
         product = conn.execute(
@@ -278,6 +295,8 @@ async def create_job(
             completed_at,
             now,
             now,
+            due_at,
+            printer,
         ),
     )
     conn.execute(
@@ -325,6 +344,8 @@ async def create_job(
                 "quoteId": None,
                 "cancelledAt": None,
                 "cancelReason": None,
+                "dueAt": due_at,
+                "printer": printer,
             }
         },
         status_code=201,
@@ -371,6 +392,13 @@ async def update_job(
     if problem:
         return error(problem)
 
+    due_at, problem = due_from(body.get("due_at", current["due_at"]))
+    if problem:
+        return error(problem)
+    printer = (
+        printer_from(conn, owner, body["printer"]) if "printer" in body else current["printer"]
+    )
+
     def number(key: str) -> float:
         value = num(body[key], 0.0) if key in body else current[key]
         return float(value or 0)
@@ -396,7 +424,7 @@ async def update_job(
         "filament_used = ?, "
         "print_time = ?, volume_used = ?, final_weight = ?, sell_price = ?, cost_price = ?, "
         "customer_name = ?, product_id = ?, company_id = ?, started_at = ?, completed_at = ?, "
-        "updated_at = ? WHERE id = ? AND owner_sub = ?",
+        "due_at = ?, printer = ?, updated_at = ? WHERE id = ? AND owner_sub = ?",
         (
             name,
             kept_text(body, "description", current["description"]),
@@ -416,6 +444,8 @@ async def update_job(
             company_id,
             body.get("started_at", current["started_at"]),
             completed_at,
+            due_at,
+            printer,
             now,
             job_id,
             owner,
@@ -430,7 +460,7 @@ async def update_job(
     # Edição pelo caminho antigo também entra na trilha de auditoria.
     updated = conn.execute(
         "SELECT name, description, priority, material_id, product_id, filament_used, "
-        "print_time, cost_price, sell_price FROM print_jobs WHERE id = ? AND owner_sub = ?",
+        "print_time, cost_price, sell_price, due_at, printer FROM print_jobs WHERE id = ? AND owner_sub = ?",
         (job_id, owner),
     ).fetchone()
     changes = diff_job(conn, owner, dict(current), dict(updated))

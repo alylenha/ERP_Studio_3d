@@ -1,4 +1,4 @@
-"""Lotes de compra e ajuste de saldo do estoque."""
+"""Lotes de compra, bloqueio por defeito e ajuste de saldo do estoque."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 
 from ..auth import current_user
 from ..db import db_dep
+from ..job_changes import actor_name
 from ._common import confirmed, error, json_body, new_id, now_ms, num, text
 from .payables import (
     cancel_payable,
@@ -27,13 +28,27 @@ MATERIAL_LOT_SELECT = (
     "l.unit, l.total_cost, l.purchased_at, l.notes, l.created_at, l.updated_at, "
     "l.status, l.expected_at, l.received_at, l.payable_id, l.depleted_at, "
     "m.name AS material_name, m.category AS material_category, s.name AS supplier_name, "
-    "p.status AS payable_status, p.due_date AS payable_due_date "
+    "p.status AS payable_status, p.due_date AS payable_due_date, "
+    "b.reason AS block_reason, b.notes AS block_notes, b.blocked_at, b.blocked_by "
     "FROM material_lots l "
     "LEFT JOIN materials m ON m.id = l.material_id AND m.owner_sub = l.owner_sub "
     "LEFT JOIN suppliers s ON s.id = l.supplier_id AND s.owner_sub = l.owner_sub "
     "LEFT JOIN payables p ON p.id = l.payable_id AND p.owner_sub = l.owner_sub "
+    "LEFT JOIN material_lot_blocks b ON b.material_lot_id = l.id AND b.released_at IS NULL "
     "WHERE l.owner_sub = ?"
 )
+
+
+BLOCK_REASONS = {
+    "humidity": "Úmido (bolhas, stringing)",
+    "diameter": "Diâmetro irregular",
+    "contamination": "Contaminado / entope o bico",
+    "brittle": "Quebradiço",
+    "color": "Cor fora do padrão",
+    "damaged": "Avariado",
+    "testing": "Suspeito, em teste",
+    "other": "Outro",
+}
 
 
 def map_material_lot(row: sqlite3.Row) -> dict:
@@ -62,6 +77,12 @@ def map_material_lot(row: sqlite3.Row) -> dict:
         "payableId": row["payable_id"],
         "payableStatus": row["payable_status"],
         "payableDueDate": row["payable_due_date"],
+        # Lote com defeito: o saldo fica no estoque, mas não é consumido.
+        "blockedAt": row["blocked_at"],
+        "blockedBy": row["blocked_by"],
+        "blockReason": row["block_reason"],
+        "blockReasonLabel": BLOCK_REASONS.get(row["block_reason"], row["block_reason"]),
+        "blockNotes": row["block_notes"],
         "createdAt": row["created_at"],
         "updatedAt": row["updated_at"],
     }
@@ -328,13 +349,16 @@ async def delete_material_lot(
         "WHERE material_lot_id = ? AND owner_sub = ? "
         # Ajuste de saldo também é histórico do lote.
         "UNION ALL SELECT 1 FROM stock_adjustments "
+        "WHERE material_lot_id = ? AND owner_sub = ? "
+        # Bloqueio por defeito é prova contra o fornecedor.
+        "UNION ALL SELECT 1 FROM material_lot_blocks "
         "WHERE material_lot_id = ? AND owner_sub = ? LIMIT 1",
-        (lot_id, owner, lot_id, owner, lot_id, owner, lot_id, owner, lot_id, owner),
+        (lot_id, owner) * 6,
     ).fetchone()
     if consumed:
         return error(
-            "Este lote já foi consumido ou ajustado (produção, job, uso de insumo ou "
-            "ajuste de saldo) e não pode ser excluído: ele fica no histórico e, "
+            "Este lote já foi consumido, ajustado ou bloqueado (produção, job, uso de insumo, "
+            "ajuste de saldo ou defeito) e não pode ser excluído: ele fica no histórico e, "
             "quando acaba, fica esgotado.",
             409,
         )
@@ -443,6 +467,97 @@ def cancel_material_lot(
         row = get_payable(conn, owner, lot["payable_id"])
         payable = map_payable(row) if row else None
     return {"material_lot": map_material_lot(_lot(conn, owner, lot_id)), "payable": payable}
+
+
+# ------------------------------------------------- bloqueio por defeito
+
+
+def map_lot_block(row: sqlite3.Row) -> dict:
+    return {
+        "id": row["id"],
+        "materialLotId": row["material_lot_id"],
+        "reason": row["reason"],
+        "reasonLabel": BLOCK_REASONS.get(row["reason"], row["reason"]),
+        "notes": row["notes"],
+        "blockedBy": row["blocked_by"],
+        "blockedAt": row["blocked_at"],
+        "releasedBy": row["released_by"],
+        "releasedAt": row["released_at"],
+        "releaseNotes": row["release_notes"],
+    }
+
+
+@router.get("/api/material-lots/{lot_id}/blocks")
+def list_lot_blocks(
+    lot_id: str,
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
+    user: dict = Depends(current_user),
+):
+    rows = conn.execute(
+        "SELECT * FROM material_lot_blocks WHERE owner_sub = ? AND material_lot_id = ? "
+        "ORDER BY blocked_at DESC, rowid DESC",
+        (user["sub"], lot_id),
+    ).fetchall()
+    return {"material_lot_blocks": [map_lot_block(row) for row in rows]}
+
+
+@router.post("/api/material-lots/{lot_id}/block")
+async def block_material_lot(
+    lot_id: str,
+    request: Request,
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
+    user: dict = Depends(current_user),
+):
+    """Tira o lote do consumo sem mexer no saldo, até alguém liberar."""
+    body: Any = await json_body(request)
+    if not isinstance(body, dict):
+        return error("Dados inválidos.")
+    reason = text(body.get("reason"))
+    if reason not in BLOCK_REASONS:
+        return error("Escolha o defeito do lote.")
+    notes = text(body.get("notes"))
+    if reason == "other" and not notes:
+        return error("Descreva o defeito do lote.")
+    owner = user["sub"]
+    lot = _lot(conn, owner, lot_id)
+    if lot is None:
+        return error("Lote não encontrado.", 404)
+    if lot["status"] != "received":
+        return error("Só um lote recebido e com saldo pode ser bloqueado.", 409)
+    if lot["blocked_at"] is not None:
+        return error("Este lote já está bloqueado.", 409)
+    now = now_ms()
+    conn.execute(
+        "INSERT INTO material_lot_blocks (id, owner_sub, material_lot_id, reason, notes, "
+        "blocked_by, blocked_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (new_id(), owner, lot_id, reason, notes[:300] if notes else None, actor_name(user), now),
+    )
+    return {"material_lot": map_material_lot(_lot(conn, owner, lot_id))}
+
+
+@router.post("/api/material-lots/{lot_id}/unblock")
+async def unblock_material_lot(
+    lot_id: str,
+    request: Request,
+    conn: sqlite3.Connection = Depends(db_dep, scope="function"),
+    user: dict = Depends(current_user),
+):
+    body: Any = await json_body(request)
+    notes = text(body.get("notes")) if isinstance(body, dict) else None
+    if not notes:
+        return error("Explique por que o lote pode voltar a ser usado.")
+    owner = user["sub"]
+    lot = _lot(conn, owner, lot_id)
+    if lot is None:
+        return error("Lote não encontrado.", 404)
+    if lot["blocked_at"] is None:
+        return error("Este lote não está bloqueado.", 409)
+    conn.execute(
+        "UPDATE material_lot_blocks SET released_at = ?, released_by = ?, release_notes = ? "
+        "WHERE owner_sub = ? AND material_lot_id = ? AND released_at IS NULL",
+        (now_ms(), actor_name(user), notes[:300], owner, lot_id),
+    )
+    return {"material_lot": map_material_lot(_lot(conn, owner, lot_id))}
 
 
 # ------------------------------------------------------ ajuste de saldo

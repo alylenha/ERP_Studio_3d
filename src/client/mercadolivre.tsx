@@ -5,7 +5,7 @@
 // Livre a cada 4 horas, ao abrir e no botão "Sincronizar agora". Pedido pago
 // vira job em Pendentes. Só existe no servidor local (Python).
 import { useCallback, useEffect, useState } from 'react'
-import { toNumber } from './number'
+import { plural, toNumber } from './number'
 import './mercadolivre.css'
 
 type NtfySettings = {
@@ -112,8 +112,8 @@ const dayLabel = (day: string | null) => (day ? `${day.slice(8, 10)}/${day.slice
 function summaryText(summary: SyncSummary) {
   if (!summary.newOrders && !summary.cancelled) return 'Consulta feita. Nenhum pedido novo.'
   const parts = []
-  if (summary.newOrders) parts.push(`${summary.newOrders} pedido(s) novo(s), ${summary.jobs} job(s) em Pendentes`)
-  if (summary.cancelled) parts.push(`${summary.cancelled} cancelado(s)`)
+  if (summary.newOrders) parts.push(`${plural(summary.newOrders, 'pedido novo', 'pedidos novos')}, ${plural(summary.jobs, 'job', 'jobs')} em Pendentes`)
+  if (summary.cancelled) parts.push(plural(summary.cancelled, 'cancelado', 'cancelados'))
   return `Consulta feita: ${parts.join(' · ')}.`
 }
 
@@ -171,9 +171,9 @@ export function MercadoLivreStrip({ onSynced }: { onSynced?: () => void }) {
           {data.enabled && data.nextSyncAt ? ` · próxima ${when(data.nextSyncAt)}` : ''}
         </span>
         <span className="ml-chips">
-          {data.counts.late > 0 && <span className="ml-chip critical">{data.counts.late} atrasado(s)</span>}
+          {data.counts.late > 0 && <span className="ml-chip critical">{plural(data.counts.late, 'atrasado', 'atrasados')}</span>}
           {data.counts.cancelled > 0 && (
-            <span className="ml-chip critical">{data.counts.cancelled} cancelado(s) com job</span>
+            <span className="ml-chip critical">{plural(data.counts.cancelled, 'cancelado', 'cancelados')} com job</span>
           )}
           {data.counts.today > 0 && <span className="ml-chip critical">{data.counts.today} p/ hoje</span>}
           {data.counts.tomorrow > 0 && <span className="ml-chip warning">{data.counts.tomorrow} p/ amanhã</span>}
@@ -242,7 +242,7 @@ export function MercadoLivreSettingsPanel() {
       if (success) setNotice({ ok: true, text: success(result) })
       return result
     } catch (err) {
-      setNotice({ ok: false, text: err instanceof Error ? err.message : 'Algo deu errado.' })
+      setNotice({ ok: false, text: err instanceof Error ? err.message : 'Não foi possível concluir. Tente de novo.' })
       return null
     } finally {
       setBusy(false)
@@ -370,7 +370,7 @@ export function MercadoLivreSettingsPanel() {
             </div>
             {settings.lastSyncError && <p className="ml-notice error">Última consulta falhou: {settings.lastSyncError}</p>}
             <p className="settings-hint">
-              Com consulta a cada {Math.round(settings.intervalMinutes / 60) || settings.intervalMinutes} hora(s), um
+              Com consulta a cada {plural(Math.round(settings.intervalMinutes / 60) || settings.intervalMinutes, 'hora', 'horas')}, um
               pedido pode levar esse tempo para virar job. Use "Sincronizar agora" ao começar o dia e antes de montar a
               fila da impressora. O ERP também consulta ao abrir e antes do resumo diário.
             </p>
@@ -482,7 +482,7 @@ function NtfyCard({ settings, onChange }: { settings: MLSettings; onChange: (val
       onChange(await api<MLSettings>('/api/notifications/ntfy', { method: 'PUT', body: JSON.stringify(body) }))
       if (success) setNotice({ ok: true, text: success })
     } catch (err) {
-      setNotice({ ok: false, text: err instanceof Error ? err.message : 'Algo deu errado.' })
+      setNotice({ ok: false, text: err instanceof Error ? err.message : 'Não foi possível concluir. Tente de novo.' })
     } finally {
       setBusy(false)
     }
@@ -495,7 +495,7 @@ function NtfyCard({ settings, onChange }: { settings: MLSettings; onChange: (val
       await api(url, { method: 'POST' })
       setNotice({ ok: true, text: success })
     } catch (err) {
-      setNotice({ ok: false, text: err instanceof Error ? err.message : 'Algo deu errado.' })
+      setNotice({ ok: false, text: err instanceof Error ? err.message : 'Não foi possível concluir. Tente de novo.' })
     } finally {
       setBusy(false)
     }
@@ -652,7 +652,7 @@ function GmailCard({ ntfyOn }: { ntfyOn: boolean }) {
       if (success) setNotice({ ok: true, text: success(result) })
       return result
     } catch (err) {
-      setNotice({ ok: false, text: err instanceof Error ? err.message : 'Algo deu errado.' })
+      setNotice({ ok: false, text: err instanceof Error ? err.message : 'Não foi possível concluir. Tente de novo.' })
       return null
     } finally {
       setBusy(false)
@@ -700,8 +700,8 @@ function GmailCard({ ntfyOn }: { ntfyOn: boolean }) {
       (result) => {
         setSettings(result.settings)
         const s = result.summary
-        if (!s.found) return `Verificado: ${s.checked} e-mail(s) novo(s) na caixa, nenhum de venda.`
-        return `Verificado: ${s.found} e-mail(s) de venda${s.notified ? ', aviso enviado.' : '. O aviso ficou pendente.'}`
+        if (!s.found) return `Verificado: ${plural(s.checked, 'e-mail novo', 'e-mails novos')} na caixa, nenhum de venda.`
+        return `Verificado: ${plural(s.found, 'e-mail', 'e-mails')} de venda${s.notified ? ', aviso enviado.' : '. O aviso ficou pendente.'}`
       },
     )
   }
@@ -770,8 +770,12 @@ function GmailCard({ ntfyOn }: { ntfyOn: boolean }) {
           {settings.lastCheckError && <p className="ml-notice error">{settings.lastCheckError}</p>}
           {!!settings.lastCheckSuspicious && (
             <p className="ml-notice error">
-              {settings.lastCheckSuspicious} e-mail(s) com cara de venda do Mercado Livre falharam na verificação de
-              autenticidade e foram ignorados. Não clique em links deles; confira as vendas no app do Mercado Livre.
+              {plural(
+                settings.lastCheckSuspicious,
+                'e-mail com cara de venda do Mercado Livre falhou na verificação de autenticidade e foi ignorado',
+                'e-mails com cara de venda do Mercado Livre falharam na verificação de autenticidade e foram ignorados',
+              )}
+              . Não clique em links desses e-mails; confira as vendas no app do Mercado Livre.
             </p>
           )}
           <div className="settings-actions">
@@ -887,13 +891,13 @@ function LinksCard() {
       setNotice({
         ok: true,
         text: result.jobsUpdated
-          ? `Vínculo salvo. ${result.jobsUpdated} job(s) em aberto receberam a ficha do produto.`
+          ? `Vínculo salvo. ${plural(result.jobsUpdated, 'job em aberto recebeu', 'jobs em aberto receberam')} a ficha do produto.`
           : 'Vínculo salvo. Vale para os próximos pedidos.',
       })
       setDraft({ itemId: '', variationId: '', productId: '', pieces: '1', title: '' })
       await load()
     } catch (err) {
-      setNotice({ ok: false, text: err instanceof Error ? err.message : 'Algo deu errado.' })
+      setNotice({ ok: false, text: err instanceof Error ? err.message : 'Não foi possível concluir. Tente de novo.' })
     } finally {
       setBusy(false)
     }
@@ -923,7 +927,7 @@ function LinksCard() {
               <li key={`${item.itemId}-${item.variationId}`}>
                 <span>
                   <code>{item.itemId}</code>
-                  {item.variationId ? ` · variação ${item.variationId}` : ''} · {item.title} · {item.jobs} job(s)
+                  {item.variationId ? ` · variação ${item.variationId}` : ''} · {item.title} · {plural(item.jobs, 'job', 'jobs')}
                 </span>
                 <button
                   type="button"
@@ -977,7 +981,7 @@ function LinksCard() {
                 <span>
                   <code>{link.itemId}</code>
                   {link.variationId ? ` · var. ${link.variationId}` : ''} → {link.productName || 'produto removido'} ·{' '}
-                  {link.piecesPerUnit} peça(s)
+                  {plural(link.piecesPerUnit, 'peça', 'peças')}
                   {link.source === 'sku' ? ' · pelo SKU' : ''}
                 </span>
                 <button type="button" className="ghost" onClick={() => void remove(link)}>

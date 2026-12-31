@@ -15,7 +15,7 @@
 }
 
 .bank-hint {
-  font-size: 11.5px;
+  font-size: var(--text-sm);
   color: var(--muted);
   margin: -4px 0 12px;
   line-height: 1.45;
@@ -48,12 +48,12 @@
   cursor: pointer;
 }
 .bank-drop strong {
-  font-size: 13px;
+  font-size: var(--text-md);
   color: var(--ink);
   word-break: break-all;
 }
 .bank-drop small {
-  font-size: 11px;
+  font-size: var(--text-xs);
   color: var(--muted);
 }
 .bank-clear {
@@ -79,11 +79,11 @@
 }
 .bank-summary-grid small,
 .bank-history small {
-  font-size: 10.5px;
+  font-size: var(--text-xs);
   color: var(--muted);
 }
 .bank-summary-grid strong {
-  font-size: 13px;
+  font-size: var(--text-md);
   color: var(--ink);
 }
 .bank-checks {
@@ -92,7 +92,7 @@
   padding: 0;
   display: grid;
   gap: 4px;
-  font-size: 11.5px;
+  font-size: var(--text-sm);
 }
 .bank-checks .ok {
   color: var(--success-ink);
@@ -110,7 +110,7 @@
 
 .bank-warn,
 .bank-error {
-  font-size: 12px;
+  font-size: var(--text-sm);
   border-radius: 12px;
   padding: 9px 11px;
   margin: 12px 0 0;
@@ -133,7 +133,7 @@ small.bank-error {
   margin-top: 18px;
 }
 .bank-history h4 {
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--ink-2);
   margin: 0 0 8px;
   font-weight: 600;
@@ -164,7 +164,7 @@ small.bank-error {
 .bank-history li strong {
   display: block;
   max-width: 100%;
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--ink);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -175,7 +175,7 @@ small.bank-error {
 }
 .bank-undo {
   padding: 7px 11px;
-  font-size: 11.5px;
+  font-size: var(--text-sm);
   flex-shrink: 0;
 }
 .bank-undo.confirm {
@@ -190,7 +190,7 @@ small.bank-error {
   min-width: 0;
 }
 .bank-counts {
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--muted);
   margin: 4px 0 0;
 }
@@ -203,7 +203,7 @@ small.bank-error {
 .bank-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12.5px;
+  font-size: var(--text-md);
 }
 .bank-table th {
   position: sticky;
@@ -211,7 +211,7 @@ small.bank-error {
   z-index: 1;
   background: var(--violet);
   text-align: left;
-  font-size: 10.5px;
+  font-size: var(--text-xs);
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -243,7 +243,7 @@ small.bank-error {
 .bank-table .pill {
   margin-top: 4px;
   display: inline-block;
-  font-size: 10.5px;
+  font-size: var(--text-xs);
 }
 .bank-party {
   display: flex;
@@ -258,7 +258,7 @@ small.bank-error {
   color: var(--ink);
   border-radius: 9px;
   padding: 6px 8px;
-  font-size: 12px;
+  font-size: var(--text-sm);
   min-width: 0;
 }
 .bank-party select {
@@ -269,7 +269,7 @@ small.bank-error {
 }
 .bank-add {
   padding: 6px 9px;
-  font-size: 11.5px;
+  font-size: var(--text-sm);
   white-space: nowrap;
 }
 .bank-create td {
@@ -309,12 +309,12 @@ small.bank-error {
 }
 .bank-actions button {
   padding: 6px 11px;
-  font-size: 11.5px;
+  font-size: var(--text-sm);
   white-space: nowrap;
 }
 .bank-match small {
   display: block;
-  font-size: 11px;
+  font-size: var(--text-xs);
   color: var(--muted);
 }
 .bank-panel {
@@ -324,7 +324,7 @@ small.bank-error {
 }
 .bank-panel h5 {
   margin: 0 0 6px;
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--ink);
 }
 .bank-candidates {
@@ -360,7 +360,7 @@ small.bank-error {
   border-radius: 14px;
   background: var(--warn-soft);
   color: var(--warn-ink);
-  font-size: 12px;
+  font-size: var(--text-sm);
   line-height: 1.45;
 }
 .bank-duplicates p {
@@ -397,7 +397,7 @@ small.bank-error {
   align-items: center;
   padding: 8px 0;
   border-top: 1px solid var(--separator);
-  font-size: 13px;
+  font-size: var(--text-md);
 }
 .open-bills li .pill {
   text-align: center;
@@ -413,7 +413,7 @@ small.bank-error {
   white-space: nowrap;
 }
 .open-bills-main small {
-  font-size: 11.5px;
+  font-size: var(--text-sm);
   color: var(--muted);
 }
 .bank-import-detail .detail-head .segmented {

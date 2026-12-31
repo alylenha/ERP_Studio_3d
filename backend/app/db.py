@@ -306,6 +306,20 @@ MIGRATIONS = [
     ("print_jobs", "ml_order_id", "ALTER TABLE print_jobs ADD COLUMN ml_order_id TEXT", []),
     ("print_jobs", "ml_item_id", "ALTER TABLE print_jobs ADD COLUMN ml_item_id TEXT", []),
     ("print_jobs", "ml_variation_id", "ALTER TABLE print_jobs ADD COLUMN ml_variation_id TEXT", []),
+    # Prazo do job (meia-noite de Brasília do dia, em ms) e impressora. Jobs do
+    # Mercado Livre já nascem com o limite de despacho do pedido.
+    (
+        "print_jobs",
+        "due_at",
+        "ALTER TABLE print_jobs ADD COLUMN due_at INTEGER",
+        [
+            "UPDATE print_jobs SET due_at = (SELECT (CAST(strftime('%s', o.handling_limit) AS INTEGER) "
+            "+ 10800) * 1000 FROM ml_orders o WHERE o.owner_sub = print_jobs.owner_sub "
+            "AND o.order_id = print_jobs.ml_order_id AND o.handling_limit IS NOT NULL) "
+            "WHERE ml_order_id IS NOT NULL"
+        ],
+    ),
+    ("print_jobs", "printer", "ALTER TABLE print_jobs ADD COLUMN printer TEXT", []),
     # Opt-in da análise de alertas por IA (envia a lista de alertas ao provedor).
     (
         "ai_settings",

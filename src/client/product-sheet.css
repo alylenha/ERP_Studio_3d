@@ -11,7 +11,7 @@
 .product-description {
   margin: 8px 0 0;
   max-width: 60ch;
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: rgba(255, 255, 255, 0.82);
   overflow-wrap: anywhere;
 }
@@ -24,7 +24,7 @@
   flex: 1 0 100%;
   padding-top: 8px;
   border-top: 1px solid rgba(255, 255, 255, 0.14);
-  font-size: 11.5px;
+  font-size: var(--text-sm);
 }
 
 .version-details dl {
@@ -58,7 +58,7 @@
   align-items: baseline;
   gap: 8px;
   min-width: 0;
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .sheet-links a {
@@ -70,13 +70,13 @@
 }
 
 .sheet-links small {
-  font-size: 10.5px;
+  font-size: var(--text-xs);
   color: rgba(255, 255, 255, 0.74);
 }
 
 .sheet-notes {
   margin: 8px 0 0;
-  font-size: 12px;
+  font-size: var(--text-sm);
   line-height: 1.5;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -128,7 +128,7 @@
   background: var(--card);
   color: var(--ink);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .sheet-form textarea {

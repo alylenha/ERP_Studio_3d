@@ -12,7 +12,7 @@ import json
 import sqlite3
 from typing import Any
 
-from .routers._common import new_id, num, return_to_lot
+from .routers._common import new_id, num, return_to_lot, usable_lots
 from .stages import stage_for_status
 
 
@@ -201,6 +201,15 @@ def sync_job_component_usage(
     now: int,
 ) -> None:
     """Recalcula a saída dos agregados: solta o que havia e consome se concluído."""
+    used = {
+        row["material_lot_id"]: float(row["quantity"] or 0)
+        for row in conn.execute(
+            "SELECT material_lot_id, SUM(quantity) AS quantity FROM job_component_consumptions "
+            "WHERE owner_sub = ? AND print_job_id = ? AND material_lot_id IS NOT NULL "
+            "GROUP BY material_lot_id",
+            (owner, job_id),
+        )
+    }
     release_job_component_usage(conn, owner, job_id, now)
     job = conn.execute(
         "SELECT product_id, stage, status, quantity FROM print_jobs WHERE id = ? AND owner_sub = ?",
@@ -239,13 +248,7 @@ def sync_job_component_usage(
             (material_id, owner),
         ).fetchone()
         current_stock = float(material["current_stock"] or 0) if material else 0.0
-        lots = conn.execute(
-            "SELECT id, quantity, remaining_quantity, total_cost FROM material_lots "
-            "WHERE owner_sub = ? AND material_id = ? AND remaining_quantity > 0 "
-            "ORDER BY purchased_at ASC, created_at ASC, id ASC",
-            (owner, material_id),
-        ).fetchall()
-        tracked = sum(float(lot["remaining_quantity"] or 0) for lot in lots)
+        lots, tracked = usable_lots(conn, owner, material_id, used)
         # Estoque sem lote é o que sobra depois de descontar os lotes abertos.
         untracked = max(0.0, current_stock - tracked)
         consumed_lots = 0.0
@@ -254,12 +257,11 @@ def sync_job_component_usage(
         for lot in lots:
             if remaining <= 1e-6:
                 break
-            available = float(lot["remaining_quantity"] or 0)
-            take = min(remaining, available)
-            if take <= 0:
-                continue
-            bought = float(lot["quantity"] or 0)
-            unit_cost = (float(lot["total_cost"] or 0) / bought) if bought > 0 else 0.0
+            take = min(remaining, lot["usable"])
+            unit_cost = lot["unit_cost"]
+            if lot["id"] in used:
+                # Dois itens da ficha podem usar o mesmo lote: o que já saiu não vale de novo.
+                used[lot["id"]] = max(0.0, used[lot["id"]] - take)
             _record_consumption(
                 conn,
                 owner,

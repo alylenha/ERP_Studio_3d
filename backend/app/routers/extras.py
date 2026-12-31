@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse
 from ..auth import current_user
 from ..db import db_dep
 from ._common import (
+    MATERIAL_STOCK_EXTRAS,
     company_ref,
     error,
     json_body,
@@ -135,6 +136,9 @@ def map_material(row: sqlite3.Row) -> dict:
         "location": row["location"],
         "supplyGroup": row["supply_group"],
         "spec": row["spec"],
+        # Saldo em lotes bloqueados (não dá para usar) e o que já foi comprado e não chegou.
+        "blockedStock": row["blocked_stock"],
+        "onOrder": row["on_order"],
         "createdAt": row["created_at"],
         "updatedAt": row["updated_at"],
     }
@@ -364,7 +368,7 @@ def list_materials(
         "SELECT id, name, category, unit, current_stock, minimum_stock, maximum_stock, "
         "cost_per_unit, brand, filament_type, finish, color_name, color_hex, spool_weight_g, "
         "spool_price, supplier, reorder_point, location, supply_group, spec, created_at, "
-        "updated_at FROM materials WHERE owner_sub = ?"
+        f"updated_at, {MATERIAL_STOCK_EXTRAS} FROM materials m WHERE owner_sub = ?"
     )
     params: list[Any] = [user["sub"]]
     if filament_type:
@@ -498,6 +502,8 @@ async def create_material(
                 "location": material["location"],
                 "supplyGroup": material["supply_group"],
                 "spec": material["spec"],
+                "blockedStock": 0,
+                "onOrder": 0,
                 "createdAt": now,
                 "updatedAt": now,
             }

@@ -10,7 +10,7 @@
 
 .stock-adjust-delta {
   margin: 4px 0 8px;
-  font-size: 13px;
+  font-size: var(--text-md);
   font-weight: 600;
 }
 
@@ -42,7 +42,7 @@
   grid-template-columns: auto auto 1fr auto;
   gap: 4px 10px;
   align-items: baseline;
-  font-size: 11.5px;
+  font-size: var(--text-sm);
   padding: 7px 10px;
   border-radius: 9px;
   background: var(--fill-2);
@@ -60,5 +60,19 @@
 }
 
 .lot-filter-toggle {
-  font-size: 11px;
+  font-size: var(--text-xs);
+}
+
+.lot-block-log li {
+  grid-template-columns: 1fr;
+}
+
+.lot-blocked-banner {
+  margin-top: var(--space-3, 12px);
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: var(--danger-soft);
+  color: var(--danger-ink);
+  font-size: var(--text-sm);
+  line-height: 1.4;
 }

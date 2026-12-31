@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import sqlite3
 
-from .routers._common import new_id, return_to_lot
+from .routers._common import new_id, return_to_lot, usable_lots
 from .stages import stage_for_status
 
 
@@ -86,26 +86,23 @@ def consume_fifo(
     job_id: str | None = None,
     nonconformance_id: str | None = None,
     success: bool = True,
+    reuse: dict[str, float] | None = None,
 ) -> float:
     """Baixa `grams` dos lotes mais antigos e grava o razão. Retorna o que faltou.
 
     Acabando os lotes, usa o saldo do material que não está em lote nenhum
-    (estoque inicial do cadastro), como já acontece com os agregados.
+    (estoque inicial do cadastro), como já acontece com os agregados. Lote bloqueado
+    por defeito não é consumido (ver `usable_lots`, que também explica `reuse`).
     """
     remaining = grams
     consumed = 0.0
-    lots = conn.execute(
-        "SELECT id, code, quantity, remaining_quantity, total_cost FROM material_lots "
-        "WHERE owner_sub = ? AND material_id = ? AND remaining_quantity > 0 "
-        "ORDER BY purchased_at ASC, created_at ASC, id ASC",
-        (owner, material_id),
-    ).fetchall()
+    lots, in_lots = usable_lots(conn, owner, material_id, reuse)
     material = conn.execute(
         "SELECT current_stock, cost_per_unit FROM materials WHERE id = ? AND owner_sub = ?",
         (material_id, owner),
     ).fetchone()
     stock = float(material["current_stock"] or 0) if material else 0.0
-    untracked = max(0.0, stock - sum(float(lot["remaining_quantity"] or 0) for lot in lots))
+    untracked = max(0.0, stock - in_lots)
     insert = (
         "INSERT INTO production_logs (id, owner_sub, print_job_id, nonconformance_id, "
         "material_id, material_lot_id, source, weight_used, duration_minutes, success, notes, "
@@ -115,12 +112,8 @@ def consume_fifo(
     for lot in lots:
         if remaining <= 1e-6:
             break
-        available = float(lot["remaining_quantity"] or 0)
-        take = min(remaining, available)
-        if take <= 0:
-            continue
-        bought = float(lot["quantity"] or 0)
-        unit_cost = (float(lot["total_cost"] or 0) / bought) if bought > 0 else 0.0
+        take = min(remaining, lot["usable"])
+        unit_cost = lot["unit_cost"]
         conn.execute(
             insert,
             (
@@ -200,6 +193,15 @@ def consume_fifo(
 
 def sync_job_usage(conn: sqlite3.Connection, owner: str, job_id: str, now: int) -> None:
     """Recalcula a saída do job: solta o que havia e consome de novo se concluído."""
+    used = {
+        row["material_lot_id"]: float(row["grams"] or 0)
+        for row in conn.execute(
+            "SELECT material_lot_id, SUM(weight_used) AS grams FROM production_logs "
+            "WHERE owner_sub = ? AND print_job_id = ? AND material_lot_id IS NOT NULL "
+            "GROUP BY material_lot_id",
+            (owner, job_id),
+        )
+    }
     release_job_usage(conn, owner, job_id, now)
     job = conn.execute(
         "SELECT material_id, filament_used, stage, status FROM print_jobs "
@@ -213,4 +215,4 @@ def sync_job_usage(conn: sqlite3.Connection, owner: str, job_id: str, now: int) 
     grams = float(job["filament_used"] or 0)
     if stage != "done" or not material_id or grams <= 0:
         return
-    consume_fifo(conn, owner, material_id, grams, now, job_id=job_id)
+    consume_fifo(conn, owner, material_id, grams, now, job_id=job_id, reuse=used)

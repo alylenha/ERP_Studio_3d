@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type DragEvent } from 'react'
+import { decimal, plural } from './number'
 import './product-photos.css'
 
 // Galeria de fotos do produto, separada por finalidade:
@@ -123,7 +124,7 @@ async function prepare(file: File): Promise<Blob> {
 
 const sizeLabel = (bytes: number) =>
   bytes >= 1024 * 1024
-    ? `${(bytes / 1024 / 1024).toFixed(1)} MB`
+    ? `${decimal(bytes / 1024 / 1024, 1)} MB`
     : `${Math.max(1, Math.round(bytes / 1024))} KB`
 
 // ---------- ícones ----------
@@ -291,7 +292,7 @@ export function ProductPhotos({ productId, productName }: { productId: string; p
     <div className="version-block photos-block">
       <div className="calc-lines-head">
         <span>Fotos do produto</span>
-        <em>{photos.length ? `${photos.length} foto(s)` : 'nenhuma foto'}</em>
+        <em>{photos.length ? plural(photos.length, 'foto', 'fotos') : 'nenhuma foto'}</em>
       </div>
 
       {unavailable ? (

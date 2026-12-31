@@ -1,5 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import type { Product, ProductCampaign } from '../shared/types'
+import { Overlay } from './overlay'
+import { plural } from './number'
 import './campaigns.css'
 
 // Campanhas ("Volta às aulas", "Natal"): separam os produtos no catálogo. Um
@@ -180,7 +182,7 @@ export function CampaignModal({
   }
 
   return (
-    <div className="overlay" role="presentation">
+    <Overlay onClose={onClose} closeOnBackdrop={false} busy={busy}>
       <form className="modal" onSubmit={submit} role="dialog" aria-modal="true" aria-labelledby="campaign-title">
         <div className="modal-head">
           <h2 id="campaign-title">{campaign ? 'Editar campanha' : 'Nova campanha'}</h2>
@@ -210,7 +212,7 @@ export function CampaignModal({
         )}
         <fieldset className="campaign-pick">
           <legend>
-            Produtos da campanha <em>{chosen.length} escolhido(s)</em>
+            Produtos da campanha <em>{plural(chosen.length, 'escolhido', 'escolhidos')}</em>
           </legend>
           {products.length > 8 && (
             <label className="field">
@@ -265,6 +267,6 @@ export function CampaignModal({
           </button>
         </div>
       </form>
-    </div>
+    </Overlay>
   )
 }

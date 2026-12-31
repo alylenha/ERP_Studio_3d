@@ -112,6 +112,16 @@ def parse_ms(value: Any) -> int | None:
         return None
 
 
+def due_ms(day: str | None) -> int | None:
+    """Limite de despacho (aaaa-mm-dd) como prazo do job: meia-noite de Brasília, em ms."""
+    if not day:
+        return None
+    try:
+        return int(datetime.fromisoformat(day[:10]).replace(tzinfo=BR_TZ).timestamp() * 1000)
+    except ValueError:
+        return None
+
+
 def find_key(data: Any, key: str) -> Any:
     """Primeiro valor de `key` em qualquer nível (a resposta de envios muda de formato)."""
     if isinstance(data, dict):
@@ -569,8 +579,8 @@ def create_jobs_for_order(conn: sqlite3.Connection, owner: str, order: dict, ml_
                 "material, material_id, filament_used, print_time, volume_used, final_weight, "
                 "sell_price, cost_price, customer_name, company_id, product_id, quote_id, "
                 "started_at, completed_at, created_at, updated_at, quantity, ml_order_id, ml_item_id, "
-                "ml_variation_id) VALUES (?, ?, ?, ?, 'pending', 'pending', ?, NULL, NULL, 0, 0, 0, 0, "
-                "?, 0, ?, NULL, NULL, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?)",
+                "ml_variation_id, due_at) VALUES (?, ?, ?, ?, 'pending', 'pending', ?, NULL, NULL, 0, 0, 0, 0, "
+                "?, 0, ?, NULL, NULL, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     job_id,
                     owner,
@@ -585,6 +595,7 @@ def create_jobs_for_order(conn: sqlite3.Connection, owner: str, order: dict, ml_
                     order_id,
                     item_id or None,
                     variation_id,
+                    due_ms(handling),
                 ),
             )
             if product is not None:
@@ -633,8 +644,9 @@ def link_open_jobs(conn: sqlite3.Connection, owner: str, item_id: str, variation
                 conn.execute(
                     "INSERT INTO print_jobs (id, owner_sub, name, status, stage, priority, "
                     "customer_name, company_id, created_at, updated_at, ml_order_id, ml_item_id, "
-                    "ml_variation_id) SELECT ?, owner_sub, name, 'pending', 'pending', priority, "
-                    "customer_name, company_id, ?, ?, ml_order_id, ml_item_id, ml_variation_id "
+                    "ml_variation_id, due_at, printer) SELECT ?, owner_sub, name, 'pending', "
+                    "'pending', priority, customer_name, company_id, ?, ?, ml_order_id, ml_item_id, "
+                    "ml_variation_id, due_at, printer "
                     "FROM print_jobs WHERE id = ?",
                     (job_id, now, now, row["id"]),
                 )
@@ -693,8 +705,18 @@ def upsert_order(
     if deadline:
         values["handling_limit"] = deadline
     existing = conn.execute(
-        "SELECT id FROM ml_orders WHERE owner_sub = ? AND order_id = ?", (owner, order_id)
+        "SELECT id, handling_limit FROM ml_orders WHERE owner_sub = ? AND order_id = ?",
+        (owner, order_id),
     ).fetchone()
+    if existing is not None and deadline and deadline != existing["handling_limit"]:
+        # O prazo do pedido mudou: acompanha nos jobs abertos, menos nos que tiveram
+        # o prazo trocado à mão.
+        conn.execute(
+            "UPDATE print_jobs SET due_at = ?, updated_at = ? WHERE owner_sub = ? "
+            "AND ml_order_id = ? AND cancelled_at IS NULL AND stage != 'done' "
+            "AND (due_at IS NULL OR due_at = ?)",
+            (due_ms(deadline), now, owner, order_id, due_ms(existing["handling_limit"])),
+        )
     if existing is None:
         columns = ["id", "owner_sub", "order_id", *values.keys(), "created_at", "updated_at"]
         conn.execute(

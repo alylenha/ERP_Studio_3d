@@ -5,7 +5,8 @@
 // orçamento (automática). O saldo, a reserva e o custo médio vêm do servidor.
 import { useMemo, useState, type FormEvent } from 'react'
 import type { FinishedStockItem, FinishedStockMove, PrintJob, Product, QuoteItem } from '../shared/types'
-import { localDate, numberText, parseNumber } from './number'
+import { localDate, numberText, parseNumber, plural, qty } from './number'
+import { Overlay } from './overlay'
 import './finished-stock.css'
 
 type Request = <T>(url: string, init?: RequestInit) => Promise<T>
@@ -14,8 +15,6 @@ const brl = (value: number) =>
   new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL', maximumFractionDigits: 2 }).format(
     Number.isFinite(value) ? value : 0,
   )
-const qty = (value: number) =>
-  new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 3 }).format(Number.isFinite(value) ? value : 0)
 const dateLabel = (value: number) =>
   new Intl.DateTimeFormat('pt-BR', { day: '2-digit', month: '2-digit', year: '2-digit' }).format(new Date(value))
 const todayInput = () => localDate()
@@ -195,8 +194,8 @@ function EntryModal({
   }
 
   return (
-    <div className="overlay" role="presentation" onClick={onClose}>
-      <form className="modal" onClick={(event) => event.stopPropagation()} onSubmit={submit}>
+    <Overlay onClose={onClose} busy={busy}>
+      <form className="modal" onSubmit={submit}>
         <div className="modal-head">
           <h2>{kind === 'adjust' ? 'Acerto do estoque de prontos' : 'Entrada no estoque de prontos'}</h2>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Fechar">
@@ -312,7 +311,7 @@ function EntryModal({
         )}
         {stockRow && (
           <p className="calc-hint">
-            Hoje: {qty(stockRow.onHand)} em estoque, {qty(stockRow.reserved)} reservada(s) em orçamentos, custo médio{' '}
+            Hoje: {qty(stockRow.onHand)} em estoque, {plural(stockRow.reserved, 'reservada', 'reservadas')} em orçamentos, custo médio{' '}
             {brl(stockRow.averageCost)}.
           </p>
         )}
@@ -330,7 +329,7 @@ function EntryModal({
           </button>
         </div>
       </form>
-    </div>
+    </Overlay>
   )
 }
 
@@ -410,7 +409,7 @@ export function FinishedStockBoard({
                         <strong>{item.name}</strong>
                         <small>
                           {item.sku ? `${item.sku} · ` : ''}venda {brl(item.sellPrice)}
-                          {item.reserved > 0 ? ` · ${qty(item.reserved)} reservada(s)` : ''}
+                          {item.reserved > 0 ? ` · ${plural(item.reserved, 'reservada', 'reservadas')}` : ''}
                         </small>
                       </span>
                       <span className={`pill ${status.pill}`}>{status.label}</span>

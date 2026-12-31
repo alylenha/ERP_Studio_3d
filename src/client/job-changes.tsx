@@ -3,6 +3,8 @@
 // (backend/app/routers/job_changes.py e src/worker/job-changes.ts).
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import type { JobChange, JobImpact, Material, PrintJob, Product } from '../shared/types'
+import { Overlay } from './overlay'
+import { localDate, plural } from './number'
 import './job-changes.css'
 
 async function call<T>(url: string, init?: RequestInit): Promise<T> {
@@ -84,6 +86,8 @@ type Form = {
   costPrice: string
   sellPrice: string
   priority: string
+  dueAt: string
+  printer: string
   description: string
   reason: string
 }
@@ -92,12 +96,14 @@ export function JobEditModal({
   job,
   products,
   materials,
+  printers,
   onClose,
   onSaved,
 }: {
   job: PrintJob
   products: Product[]
   materials: Material[]
+  printers: string[]
   onClose: () => void
   onSaved: (message: string) => Promise<void> | void
 }) {
@@ -112,6 +118,8 @@ export function JobEditModal({
     costPrice: String(round(job.costPrice)),
     sellPrice: String(round(job.sellPrice)),
     priority: PRIORITIES.some((item) => item.value === job.priority) ? job.priority : 'normal',
+    dueAt: job.dueAt != null ? localDate(job.dueAt) : '',
+    printer: job.printer ?? '',
     description: job.description ?? '',
     reason: '',
   })
@@ -168,7 +176,7 @@ export function JobEditModal({
     if (form.name.trim() !== job.name) lines.push(`Nome: ${job.name} → ${form.name.trim()}`)
     if ((form.productId || null) !== (job.productId || null))
       lines.push(`Produto: ${productName(job.productId)} → ${productName(form.productId || null)}`)
-    numeric('Quantidade', startQuantity, parse(form.quantity), (v) => `${v} peça(s)`)
+    numeric('Quantidade', startQuantity, parse(form.quantity), (v) => plural(v, 'peça', 'peças'))
     if ((form.materialId || null) !== (job.materialId || null))
       lines.push(`Filamento: ${materialName(job.materialId)} → ${materialName(form.materialId || null)}`)
     numeric('Filamento', job.filamentUsed, parse(form.filamentUsed), (v) => `${v} g`)
@@ -180,6 +188,13 @@ export function JobEditModal({
         `Prioridade: ${PRIORITIES.find((p) => p.value === job.priority)?.label ?? job.priority} → ${
           PRIORITIES.find((p) => p.value === form.priority)?.label
         }`,
+      )
+    const startDue = job.dueAt != null ? localDate(job.dueAt) : ''
+    const dueText = (day: string) => (day ? day.split('-').reverse().join('/') : 'sem prazo')
+    if (form.dueAt !== startDue) lines.push(`Prazo: ${dueText(startDue)} → ${dueText(form.dueAt)}`)
+    if (form.printer.trim() !== (job.printer ?? ''))
+      lines.push(
+        `Impressora: ${job.printer || 'não definida'} → ${form.printer.trim() || 'não definida'}`,
       )
     if (form.description.trim() !== (job.description ?? '')) lines.push('Descrição alterada')
     return lines
@@ -209,6 +224,8 @@ export function JobEditModal({
             cost_price: parse(form.costPrice),
             sell_price: parse(form.sellPrice),
             priority: form.priority,
+            due_at: form.dueAt ? new Date(`${form.dueAt}T00:00:00`).getTime() : null,
+            printer: form.printer,
             description: form.description,
             reason: form.reason,
           }),
@@ -228,10 +245,9 @@ export function JobEditModal({
   }
 
   return (
-    <div className="overlay" role="presentation" onClick={onClose}>
+    <Overlay onClose={onClose} busy={busy}>
       <form
         className="modal job-change-modal"
-        onClick={(event) => event.stopPropagation()}
         onSubmit={submit}
         aria-label="Editar job"
       >
@@ -311,6 +327,25 @@ export function JobEditModal({
             </select>
           </label>
           <label className="field">
+            <span>Prazo</span>
+            <input type="date" value={form.dueAt} onChange={(e) => set('dueAt', e.target.value)} />
+          </label>
+          <label className="field">
+            <span>Impressora</span>
+            <input
+              list="job-printers"
+              maxLength={80}
+              value={form.printer}
+              placeholder="Ex.: A1 Mini"
+              onChange={(e) => set('printer', e.target.value)}
+            />
+            <datalist id="job-printers">
+              {printers.map((name) => (
+                <option key={name} value={name} />
+              ))}
+            </datalist>
+          </label>
+          <label className="field">
             <span>Custo de produção (R$)</span>
             <input
               type="number"
@@ -388,7 +423,7 @@ export function JobEditModal({
           </button>
         </div>
       </form>
-    </div>
+    </Overlay>
   )
 }
 
@@ -440,10 +475,9 @@ export function JobCancelModal({
   }
 
   return (
-    <div className="overlay" role="presentation" onClick={onClose}>
+    <Overlay onClose={onClose} busy={busy}>
       <form
         className="modal job-change-modal narrow"
-        onClick={(event) => event.stopPropagation()}
         onSubmit={submit}
         aria-label={cancelling ? 'Cancelar job' : 'Reativar job'}
       >
@@ -515,7 +549,7 @@ export function JobCancelModal({
           )}
         </div>
       </form>
-    </div>
+    </Overlay>
   )
 }
 
@@ -537,7 +571,7 @@ export function JobChangeLog({ jobId, version }: { jobId: string; version: numbe
     <div className="stage-history job-change-log">
       <div className="calc-lines-head">
         <span>Histórico de alterações</span>
-        <em>{changes ? `${changes.length} registro(s)` : '…'}</em>
+        <em>{changes ? plural(changes.length, 'registro', 'registros') : '…'}</em>
       </div>
       {error && <p className="calc-hint">{error}</p>}
       {changes && !changes.length && (

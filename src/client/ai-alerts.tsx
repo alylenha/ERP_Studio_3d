@@ -5,6 +5,7 @@
 // (Google Gemini ou outro provedor) é opcional, começa desligada e só roda
 // quando o usuário aperta "Analisar com IA".
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { decimal, plural } from './number'
 import './ai-alerts.css'
 
 type Severity = 'critical' | 'warning'
@@ -185,7 +186,7 @@ export function AlertsBell({
   const warning = data?.counts.warning ?? 0
   const total = critical + warning
   const label = total
-    ? `${total} alerta(s): ${critical} crítico(s), ${warning} de atenção`
+    ? `${plural(total, 'alerta', 'alertas')}: ${plural(critical, 'crítico', 'críticos')}, ${warning} de atenção`
     : 'Alertas: nada crítico'
 
   return (
@@ -214,7 +215,7 @@ export function AlertsBell({
               <p>
                 {data
                   ? total
-                    ? `${critical} crítico(s) · ${warning} de atenção · atualizado às ${clock(data.generatedAt)}`
+                    ? `${plural(critical, 'crítico', 'críticos')} · ${warning} de atenção · atualizado às ${clock(data.generatedAt)}`
                     : `Nada crítico agora · atualizado às ${clock(data.generatedAt)}`
                   : 'Carregando…'}
               </p>
@@ -372,7 +373,7 @@ export function AiSettingsPanel() {
       }
       setBusy('testing')
       const result = await api<{ model: string; latencyMs: number }>('/api/ai/test', { method: 'POST', body: '{}' })
-      setMessage({ tone: 'ok', text: `Conectado: ${result.model} respondeu em ${(result.latencyMs / 1000).toFixed(1)} s.` })
+      setMessage({ tone: 'ok', text: `Conectado: ${result.model} respondeu em ${decimal(result.latencyMs / 1000, 1)} s.` })
     } catch (failure) {
       setMessage({ tone: 'fail', text: failure instanceof Error ? failure.message : 'Falhou.' })
     } finally {

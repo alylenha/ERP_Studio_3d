@@ -22,7 +22,7 @@
   margin: 12px 0 0;
   padding: 10px 12px;
   border-radius: 12px;
-  font-size: 13px;
+  font-size: var(--text-md);
 }
 
 .ml-notice.ok {
@@ -40,7 +40,7 @@
   padding: 14px;
   border-radius: 14px;
   background: var(--fill-2);
-  font-size: 13px;
+  font-size: var(--text-md);
 }
 
 .ml-connect p {
@@ -62,7 +62,7 @@
 .ml-topic code,
 .ml-list code,
 .settings-hint code {
-  font-size: 12px;
+  font-size: var(--text-sm);
   overflow-wrap: anywhere;
 }
 
@@ -79,7 +79,7 @@
   gap: 12px;
   padding: 8px 0;
   border-top: 1px solid var(--line);
-  font-size: 13px;
+  font-size: var(--text-md);
 }
 
 .ml-link-form {
@@ -102,7 +102,7 @@
   border-radius: 18px;
   background: var(--card);
   color: var(--ink);
-  font-size: 13px;
+  font-size: var(--text-md);
 }
 
 .ml-strip-head {
@@ -129,7 +129,7 @@
 .ml-chip {
   padding: 2px 9px;
   border-radius: 999px;
-  font-size: 12px;
+  font-size: var(--text-sm);
   font-weight: 600;
 }
 

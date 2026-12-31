@@ -6,7 +6,8 @@
 // zerar. Lote esgotado não é reaberto: entrada nova é sempre uma compra nova.
 import { useEffect, useState, type FormEvent } from 'react'
 import type { Material, MaterialLot, StockAdjustment } from '../shared/types'
-import { numberText, parseNumber } from './number'
+import { numberText, parseNumber, plural } from './number'
+import { Overlay } from './overlay'
 import './stock-adjust.css'
 
 export type AdjustTarget =
@@ -126,10 +127,9 @@ export function StockAdjustModal({
       : target.material.name
 
   return (
-    <div className="overlay" role="presentation" onClick={onClose}>
+    <Overlay onClose={onClose} busy={busy}>
       <form
         className="modal stock-adjust-modal"
-        onClick={(event) => event.stopPropagation()}
         onSubmit={submit}
       >
         <div className="modal-head">
@@ -228,7 +228,7 @@ export function StockAdjustModal({
           </button>
         </div>
       </form>
-    </div>
+    </Overlay>
   )
 }
 
@@ -262,7 +262,7 @@ export function StockAdjustmentLog({
     <div className="stock-adjust-log">
       <div className="calc-lines-head">
         <span>Ajustes de saldo</span>
-        <em>{items ? `${items.length} registro(s)` : '…'}</em>
+        <em>{items ? plural(items.length, 'registro', 'registros') : '…'}</em>
       </div>
       {error && <p className="calc-hint">{error}</p>}
       {items && items.length > 0 && (

@@ -10,6 +10,7 @@
 //   computador. Vai contra os termos do WhatsApp e pode bloquear o número; a
 //   tela avisa isso e pede um número dedicado. Todo envio pede confirmação.
 import { useEffect, useMemo, useState } from 'react'
+import { Overlay } from './overlay'
 import './whatsapp-settings.css'
 
 export type WhatsAppProvider = 'web' | 'meta' | 'openwa'
@@ -689,8 +690,8 @@ export function WhatsAppComposer({ phone, values, quoteId, companyId, onClose }:
   }
 
   return (
-    <div className="overlay" role="presentation" onClick={onClose}>
-      <div className="modal wa-composer" role="dialog" aria-label="Mensagem no WhatsApp" onClick={(event) => event.stopPropagation()}>
+    <Overlay onClose={onClose} busy={busy}>
+      <div className="modal wa-composer" role="dialog" aria-label="Mensagem no WhatsApp">
         <div className="modal-head">
           <h2>Mensagem no WhatsApp</h2>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Fechar">
@@ -771,6 +772,6 @@ export function WhatsAppComposer({ phone, values, quoteId, companyId, onClose }:
             ))}
         </div>
       </div>
-    </div>
+    </Overlay>
   )
 }

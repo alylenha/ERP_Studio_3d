@@ -139,3 +139,95 @@ def return_to_lot(
             (back, now, lot_id, owner),
         )
     return back
+
+
+def usable_lots(
+    conn: sqlite3.Connection,
+    owner: str,
+    material_id: str,
+    reuse: dict[str, float] | None = None,
+) -> tuple[list[dict], float]:
+    """Lotes que podem ser consumidos, do mais antigo ao mais novo, e o saldo em lotes.
+
+    Lote bloqueado por defeito fica de fora. O saldo dele, porém, conta no total em
+    lotes: sem isso ele pareceria "estoque sem lote" e seria consumido do mesmo jeito.
+
+    `reuse` = gramas que este mesmo job já tinha tirado de cada lote. Editar um job
+    finalizado refaz a baixa, e o que já foi impresso saiu mesmo daquele rolo: até
+    essa quantidade, o lote continua valendo mesmo bloqueado depois.
+    """
+    rows = conn.execute(
+        "SELECT l.id, l.code, l.quantity, l.remaining_quantity, l.total_cost, "
+        "b.id AS block_id FROM material_lots l "
+        "LEFT JOIN material_lot_blocks b ON b.material_lot_id = l.id AND b.released_at IS NULL "
+        "WHERE l.owner_sub = ? AND l.material_id = ? AND l.remaining_quantity > 0 "
+        "AND COALESCE(l.status, 'received') = 'received' "
+        "ORDER BY l.purchased_at ASC, l.created_at ASC, l.id ASC",
+        (owner, material_id),
+    ).fetchall()
+    in_lots = 0.0
+    lots: list[dict] = []
+    for row in rows:
+        remaining = float(row["remaining_quantity"] or 0)
+        in_lots += remaining
+        usable = remaining
+        if row["block_id"]:
+            usable = min(remaining, (reuse or {}).get(row["id"], 0.0))
+        if usable <= 0:
+            continue
+        bought = float(row["quantity"] or 0)
+        lots.append(
+            {
+                "id": row["id"],
+                "code": row["code"],
+                "usable": usable,
+                "unit_cost": (float(row["total_cost"] or 0) / bought) if bought > 0 else 0.0,
+            }
+        )
+    return lots, in_lots
+
+
+def blocked_stock(conn: sqlite3.Connection, owner: str, material_id: str) -> float:
+    """Saldo do material preso em lotes bloqueados."""
+    return float(
+        conn.execute(
+            "SELECT COALESCE(SUM(l.remaining_quantity), 0) FROM material_lots l "
+            "JOIN material_lot_blocks b ON b.material_lot_id = l.id AND b.released_at IS NULL "
+            "WHERE l.owner_sub = ? AND l.material_id = ? AND l.status = 'received'",
+            (owner, material_id),
+        ).fetchone()[0]
+        or 0
+    )
+
+
+# Somas por material para listas e alertas (alias `m` = materials).
+MATERIAL_STOCK_EXTRAS = (
+    "(SELECT COALESCE(SUM(l.remaining_quantity), 0) FROM material_lots l "
+    "JOIN material_lot_blocks b ON b.material_lot_id = l.id AND b.released_at IS NULL "
+    "WHERE l.owner_sub = m.owner_sub AND l.material_id = m.id AND l.status = 'received') "
+    "AS blocked_stock, "
+    "(SELECT COALESCE(SUM(l.quantity), 0) FROM material_lots l "
+    "WHERE l.owner_sub = m.owner_sub AND l.material_id = m.id AND l.status = 'ordered') "
+    "AS on_order"
+)
+
+
+def stock_level(row: Any) -> str:
+    """Situação do item: 'empty', 'low', 'reorder' ou 'ok'.
+
+    Conta só o que dá para usar (sem os lotes bloqueados). O ponto de pedido ainda
+    soma o que já foi comprado e está a caminho, para não pedir duas vezes. Sem mínimo
+    nem ponto de pedido definidos, o item não é acompanhado.
+    """
+    minimum = float(row["minimum_stock"] or 0)
+    reorder = float(row["reorder_point"] or 0)
+    available = float(row["current_stock"] or 0) - float(row["blocked_stock"] or 0)
+    if minimum <= 0 and reorder <= 0:
+        return "ok"
+    if available <= 1e-6:
+        return "empty"
+    if minimum > 0 and available <= minimum:
+        return "low"
+    if reorder > 0 and available + float(row["on_order"] or 0) <= reorder:
+        return "reorder"
+    return "ok"

@@ -1,4 +1,4 @@
-import { Fragment, useState } from 'react'
+import { useEffect, Fragment, useState } from 'react'
 import type {
   Partner,
   Contact,
@@ -8,6 +8,7 @@ import type {
   QuoteItem,
 } from '../shared/types'
 import patoboiaWordmark from './brand/patoboia-wordmark.png'
+import { qty } from './number'
 
 const brl = (value: number) =>
   new Intl.NumberFormat('pt-BR', {
@@ -118,6 +119,12 @@ export function QuoteDocument({
   // profit are only included when the owner asks for it.
   const [showComposition, setShowComposition] = useState(false)
 
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => event.key === 'Escape' && onClose()
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [onClose])
+
   const contactName = contact
     ? `${contact.firstName} ${contact.lastName ?? ''}`.trim()
     : ''
@@ -222,7 +229,7 @@ export function QuoteDocument({
                         </small>
                       )}
                     </td>
-                    <td>{item.quantity}</td>
+                    <td>{qty(item.quantity)}</td>
                     <td>{brl(item.unitPrice)}</td>
                     <td>{brl(item.total)}</td>
                   </tr>

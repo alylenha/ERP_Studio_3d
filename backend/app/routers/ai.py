@@ -16,7 +16,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from ..auth import current_user
 from ..db import db_dep
 from ..secret_box import decrypt, encrypt
-from ._common import error, now_ms, start_of_today_br
+from ._common import MATERIAL_STOCK_EXTRAS, error, now_ms, start_of_today_br, stock_level
 
 router = APIRouter()
 
@@ -49,6 +49,13 @@ class AiError(Exception):
 
 
 # --------------------------------------------------------------- formatação
+
+
+STOCK_FLAG = {
+    "empty": " · ZERADO",
+    "low": " · ABAIXO DO MÍNIMO",
+    "reorder": " · NO PONTO DE PEDIDO",
+}
 
 
 def _day(value: Any) -> str:
@@ -158,13 +165,14 @@ def build_snapshot(conn: sqlite3.Connection, owner: str) -> str:
     )
     materials = query(
         "SELECT name, unit, current_stock, minimum_stock, maximum_stock, cost_per_unit, supplier, "
-        "reorder_point, location FROM materials WHERE owner_sub = ? "
+        f"reorder_point, location, {MATERIAL_STOCK_EXTRAS} FROM materials m WHERE owner_sub = ? "
         "ORDER BY current_stock ASC LIMIT 100",
         owner,
     )
     jobs = query(
         "SELECT name, status, priority, material, filament_used, print_time, final_weight, "
-        "sell_price, cost_price, customer_name, created_at, completed_at FROM print_jobs "
+        "sell_price, cost_price, customer_name, created_at, completed_at, due_at, printer "
+        "FROM print_jobs "
         "WHERE owner_sub = ? ORDER BY created_at DESC LIMIT 120",
         owner,
     )
@@ -387,7 +395,9 @@ def build_snapshot(conn: sqlite3.Connection, owner: str) -> str:
                 item(
                     f"{job['name']} · {job['status']} · prioridade {job['priority']} · "
                     f"{job['material'] or 'material não informado'} · "
-                    f"{_num(job['filament_used'])} g · {customer}"
+                    f"{_num(job['filament_used'])} g · {customer} · "
+                    f"{'prazo ' + _day(job['due_at']) if job['due_at'] else 'sem prazo'} · "
+                    f"{job['printer'] or 'impressora não definida'}"
                 )
         if done:
             lines.append("Concluídos recentes:")
@@ -424,7 +434,8 @@ def build_snapshot(conn: sqlite3.Connection, owner: str) -> str:
         )
         item(f"Materiais: {len(materials)} · valor imobilizado {_money(stock_value)}")
         for material in materials:
-            low = float(material["current_stock"] or 0) <= float(material["minimum_stock"] or 0)
+            flag = STOCK_FLAG.get(stock_level(material), "")
+            blocked = float(material["blocked_stock"] or 0)
             maximum = (
                 _num(material["maximum_stock"]) if material["maximum_stock"] else "—"
             )
@@ -434,12 +445,13 @@ def build_snapshot(conn: sqlite3.Connection, owner: str) -> str:
                 f"custo {_money(material['cost_per_unit'])}/{material['unit']} · "
                 f"fornecedor {material['supplier'] or '—'} · "
                 f"ponto de pedido {_num(material['reorder_point'])}"
-                f"{' · ABAIXO DO MÍNIMO' if low else ''}"
+                f"{f' · {_num(blocked)} em lote bloqueado' if blocked else ''}"
+                f"{flag}"
             )
         low_stock = [
             material["name"]
             for material in materials
-            if float(material["current_stock"] or 0) <= float(material["minimum_stock"] or 0)
+            if stock_level(material) != "ok"
         ]
         if low_stock:
             item(f"Reposição necessária: {', '.join(low_stock)}")

@@ -406,6 +406,28 @@ CREATE TABLE IF NOT EXISTS stock_adjustments (
 CREATE INDEX IF NOT EXISTS stock_adjustments_material
   ON stock_adjustments(owner_sub, material_id, created_at DESC);
 
+-- Bloqueio de lote com defeito (úmido, diâmetro irregular, cor errada...).
+-- O lote está bloqueado enquanto houver uma linha sem released_at; as linhas
+-- já liberadas são o histórico. O saldo continua no estoque, mas não é usado.
+CREATE TABLE IF NOT EXISTS material_lot_blocks (
+    id TEXT PRIMARY KEY,
+    owner_sub TEXT NOT NULL,
+    material_lot_id TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    notes TEXT,
+    blocked_by TEXT,
+    blocked_at INTEGER NOT NULL,
+    released_by TEXT,
+    released_at INTEGER,
+    release_notes TEXT
+  );
+
+CREATE UNIQUE INDEX IF NOT EXISTS material_lot_blocks_open
+  ON material_lot_blocks(material_lot_id) WHERE released_at IS NULL;
+
+CREATE INDEX IF NOT EXISTS material_lot_blocks_lot
+  ON material_lot_blocks(owner_sub, material_lot_id, blocked_at DESC);
+
 -- Contas a pagar: compromisso com fornecedor. Só vira saída no caixa
 -- (cash_movements) quando é marcada como paga.
 CREATE TABLE IF NOT EXISTS payables (

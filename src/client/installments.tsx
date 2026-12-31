@@ -3,6 +3,7 @@
 import { useState, type FormEvent } from 'react'
 import type { InvoiceInstallment } from '../shared/types'
 import { parseNumber } from './number'
+import { Overlay } from './overlay'
 
 const DAY_MS = 86_400_000
 export const MAX_INSTALLMENTS = 24
@@ -243,8 +244,8 @@ export function InstallmentPlanModal({
   }
 
   return (
-    <div className="overlay" role="presentation" onClick={onClose}>
-      <form className="modal" onClick={(event) => event.stopPropagation()} onSubmit={submit}>
+    <Overlay onClose={onClose} busy={busy}>
+      <form className="modal" onSubmit={submit}>
         <div className="modal-head">
           <h2>Parcelamento da fatura</h2>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Fechar">
@@ -276,7 +277,7 @@ export function InstallmentPlanModal({
           </button>
         </div>
       </form>
-    </div>
+    </Overlay>
   )
 }
 
@@ -410,8 +411,8 @@ export function DepositModal({
   }
 
   return (
-    <div className="overlay" role="presentation" onClick={onClose}>
-      <form className="modal" onClick={(event) => event.stopPropagation()} onSubmit={submit}>
+    <Overlay onClose={onClose} busy={busy}>
+      <form className="modal" onSubmit={submit}>
         <div className="modal-head">
           <h2>Receber sinal</h2>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Fechar">
@@ -491,6 +492,6 @@ export function DepositModal({
           </button>
         </div>
       </form>
-    </div>
+    </Overlay>
   )
 }

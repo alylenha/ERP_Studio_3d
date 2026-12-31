@@ -20,8 +20,13 @@
 }
 
 /* ---------- tema escuro (padrão) ---------- */
+/* Lista, detalhe e resumo da calculadora são escuros nos dois temas: recebem os
+   mesmos tokens do tema escuro, para nenhum texto do tema claro sumir neles. */
 :root,
-:root[data-theme='dark'] {
+:root[data-theme='dark'],
+.list-panel,
+.detail,
+.calc-summary {
   color-scheme: dark;
   --font-display: 'Jost', 'Futura', 'Century Gothic', -apple-system, 'Segoe UI', sans-serif;
 
@@ -36,7 +41,8 @@
   --ink: #f5f5f4;
   --ink-2: #d6d3d1;
   --muted: #a8a29e;
-  --label-3: #78716c;
+  --label-3: #958d87;
+  --focus: #c4b5fd;
 
   /* marca PatoBoia: amarelo do pato + roxo da boia */
   --brand-yellow: #ffc61a;
@@ -110,7 +116,8 @@
   --ink: #0d0d0d;
   --ink-2: #2a2826;
   --muted: #5f5b57;
-  --label-3: #8e8984;
+  --label-3: #6b6661;
+  --focus: #6d28d9;
 
   /* No claro, amarelo é fundo (botões, destaques) e roxo é texto/borda,
      porque amarelo sobre fundo claro não tem contraste. */
@@ -130,8 +137,8 @@
   --shadow-rgb: 40, 28, 16;
   --shadow: 0 1px 2px rgba(40, 28, 16, 0.04), 0 18px 40px -28px rgba(40, 28, 16, 0.35);
 
-  --green: #1f8a4c;
-  --red: #d92d20;
+  --green: #1a7a4c;
+  --red: #bf2419;
   --danger-soft: #fdecea;
   --danger-ink: #b42318;
   --success-soft: #e7f6ee;
@@ -151,17 +158,24 @@
   --blob-purple: rgba(124, 58, 237, 0.18);
   --blob-violet: rgba(167, 112, 255, 0.16);
 
-  --stage-green: #15803d;
-  --stage-orange: #c2410c;
+  --stage-green: #166534;
+  --stage-orange: #a8380b;
   --stage-blue: #3546d6;
   --stage-red: #c0262d;
   --stage-purple: #7c3aed;
-  --stage-yellow: #a16207;
+  --stage-yellow: #854d0e;
   --stage-gray: #6b6560;
 
   /* texto/borda de destaque em roxo (legível sobre fundo claro) */
   --indigo: var(--accent-ink);
   --indigo-2: #7c3aed;
+}
+
+/* A cor do texto é herdada do corpo da página; aqui ela segue os tokens do bloco. */
+.list-panel,
+.detail,
+.calc-summary {
+  color: var(--ink);
 }
 
 @media (prefers-contrast: more) {
@@ -239,14 +253,14 @@ h3,
 }
 
 .brand-name strong {
-  font-size: 17px;
+  font-size: 1.0625rem;
   font-weight: 500;
   letter-spacing: -0.01em;
 }
 
 .nav button {
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--text-md);
 }
 
 .nav button:hover {
@@ -297,7 +311,7 @@ h3,
 }
 
 .page-head p {
-  font-size: 13.5px;
+  font-size: var(--text-md);
 }
 
 /* ---------- botões em pílula ---------- */
@@ -357,7 +371,7 @@ h3,
 }
 
 .stat-value {
-  font-size: 28px;
+  font-size: 1.75rem;
   font-weight: 500;
   letter-spacing: -0.02em;
 }
@@ -568,4 +582,331 @@ h3,
   display: block;
   height: 52px;
   width: auto;
+}
+
+/* ---------- revisão de interface (30/12/2026) ---------- */
+
+/* Foco do teclado visível em tudo, inclusive nos campos que escondiam o contorno. */
+:root :is(button, a, input, select, textarea, summary, [tabindex='0']):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.search:focus-within {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+:root .search input:focus-visible,
+[tabindex='-1']:focus {
+  outline: none;
+}
+
+.skip-link {
+  position: fixed;
+  top: 8px;
+  left: 16px;
+  z-index: 100;
+  padding: 10px 16px;
+  border-radius: 999px;
+  background: var(--pill-bg);
+  color: var(--pill-ink);
+  font-size: var(--text-md);
+  font-weight: 600;
+  text-decoration: none;
+  transform: translateY(-200%);
+}
+
+.skip-link:focus {
+  transform: none;
+}
+
+/* Números alinhados: os valores não dançam quando mudam. */
+.stat-value,
+.dash-kpis dd,
+.kpi strong,
+.foot-values strong,
+.account-card strong,
+.rows,
+table {
+  font-variant-numeric: tabular-nums;
+}
+
+.page-head h1 {
+  text-wrap: balance;
+}
+
+/* Avisos presos sob o topo, com botão de fechar. */
+.feedback {
+  position: sticky;
+  top: 84px;
+  z-index: 35;
+}
+
+.feedback .error,
+.feedback .notice {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 16px;
+  padding: 12px 14px 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  font-size: var(--text-md);
+  color: var(--ink);
+  background: var(--card);
+  box-shadow: var(--shadow);
+}
+
+.feedback .error {
+  color: var(--danger-ink);
+  border-color: currentColor;
+}
+
+.feedback button {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--fill);
+  color: inherit;
+}
+
+.crash {
+  max-width: 460px;
+  margin: 12vh auto;
+  padding: 28px;
+  border: 1px solid var(--line);
+  border-radius: 24px;
+  background: var(--card);
+  text-align: center;
+}
+
+.crash h2 {
+  margin: 0 0 8px;
+}
+
+.crash p {
+  margin: 0 0 18px;
+  color: var(--muted);
+}
+
+.crash .primary {
+  margin: 0 auto;
+}
+
+/* Etiqueta dos cartões: neutra por padrão; verde e vermelho só quando significam algo. */
+.delta {
+  color: var(--ink-2);
+  background: var(--fill);
+}
+
+.delta.pos {
+  color: var(--success-ink);
+  background: var(--success-soft);
+}
+
+.stat {
+  min-height: 0;
+}
+
+.bars {
+  justify-content: flex-end;
+}
+
+.bars span {
+  max-width: 24px;
+}
+
+.stats + .board,
+.board + .stats {
+  margin-top: 14px;
+}
+
+.mini-tiles {
+  flex-wrap: wrap;
+}
+
+/* Cartões preenchem a linha: sem um sozinho embaixo e sem coluna vazia. */
+.stats {
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+}
+
+@media (min-width: 1081px) {
+  .dash-grid {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+  .dash-grid > * {
+    grid-column: span 2;
+  }
+  .dash-grid > :nth-child(n + 4) {
+    grid-column: span 3;
+  }
+}
+
+.filter-clear {
+  cursor: pointer;
+  color: var(--ink);
+}
+
+.section-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 1.0625rem;
+  font-weight: 500;
+}
+
+.section-title em {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--fill);
+  color: var(--muted);
+  font: 500 var(--text-xs) / 1.5 inherit;
+  font-style: normal;
+}
+
+/* Alvos de clique de pelo menos 24 px. */
+.tiny-btn {
+  min-height: 28px;
+}
+
+.kanban-move .icon-btn {
+  width: 24px;
+  height: 24px;
+}
+
+.modal,
+.alerts-panel,
+.ai-body,
+.quote-actions-menu {
+  overscroll-behavior: contain;
+}
+
+/* O botão do assistente não fica por cima da última linha da página. */
+.shell {
+  padding-bottom: 104px;
+}
+
+@media (pointer: coarse) {
+  /* Abaixo de 16 px o iPhone dá zoom na página ao tocar no campo. */
+  :root :is(input, select, textarea) {
+    font-size: 1rem;
+  }
+  .kanban-move .icon-btn {
+    width: 40px;
+    height: 40px;
+  }
+}
+
+/* Celular e tablet em pé: topo em duas linhas, com os módulos numa faixa só. */
+@media (max-width: 860px) {
+  .topbar {
+    top: 8px;
+    gap: 8px;
+    border-radius: 24px;
+    padding: 8px;
+  }
+  .brand-logo {
+    height: 30px;
+  }
+  .top-actions {
+    gap: 6px;
+  }
+  .nav {
+    flex-wrap: nowrap;
+    gap: 2px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .nav button {
+    flex: 1 0 auto;
+    padding-inline: 8px;
+    font-size: var(--text-sm);
+  }
+  .feedback {
+    top: 112px;
+  }
+  .page-head {
+    margin: 24px 0 16px;
+  }
+  /* Abas que não cabem quebram de linha dentro de uma caixa, não de uma pílula. */
+  .segmented {
+    flex-wrap: wrap;
+    max-width: 100%;
+    border-radius: 22px;
+  }
+  .foot-actions,
+  .detail-foot {
+    flex-wrap: wrap;
+  }
+}
+
+/* A situação do orçamento ocupa só o texto, sem esticar pelo cartão. */
+.quote-detail-title .chip-light {
+  justify-self: start;
+  align-self: flex-start;
+}
+
+:root .quote-foot-btn.primary {
+  justify-content: center;
+  border-radius: 14px;
+}
+
+/* Unidades longas (R$/kWh, R$/peça) cabem ao lado do número. */
+.calc-input:has(> em) input {
+  padding-right: 64px;
+}
+
+.calc-input em {
+  max-width: 52px;
+}
+
+@media (max-width: 600px) {
+  /* Lista com ações: nome em cima, situação, valor e botões embaixo. */
+  .settle-list {
+    max-height: none;
+  }
+  .settle-list li {
+    flex-wrap: wrap;
+  }
+  .settle-main {
+    flex: 1 1 calc(100% - 38px);
+  }
+  .stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .stat {
+    padding: 14px;
+    border-radius: 18px;
+  }
+  .stat:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+  .bars {
+    gap: 2px;
+  }
+  .quote-foot-btn {
+    min-width: 0;
+    padding-inline: 12px;
+  }
+  .stat-value {
+    font-size: clamp(1.125rem, 5.4vw, 1.5rem);
+  }
+  .delta {
+    border-radius: 10px;
+  }
+  .top-actions .avatar {
+    display: none;
+  }
+  .ai-dock {
+    right: 14px;
+    bottom: 14px;
+  }
 }

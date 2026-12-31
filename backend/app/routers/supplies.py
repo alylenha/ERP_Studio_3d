@@ -17,7 +17,18 @@ from fastapi.responses import JSONResponse
 
 from ..auth import current_user
 from ..db import db_dep
-from ._common import confirmed, error, json_body, new_id, now_ms, num, return_to_lot, text
+from ._common import (
+    blocked_stock,
+    confirmed,
+    error,
+    json_body,
+    new_id,
+    now_ms,
+    num,
+    return_to_lot,
+    text,
+    usable_lots,
+)
 
 router = APIRouter()
 
@@ -92,10 +103,12 @@ async def create_material_usage(
     quantity = num(body.get("quantity"))
     if quantity is None or quantity <= 0:
         return error("Informe a quantidade usada.")
-    stock = float(material["current_stock"] or 0)
+    blocked = blocked_stock(conn, owner, material_id)
+    stock = max(0.0, float(material["current_stock"] or 0) - blocked)
     if quantity > stock + 1e-6:
+        held = f" (fora {blocked:g} em lote bloqueado)" if blocked > 0 else ""
         return error(
-            f"O estoque tem apenas {stock:g} {material['unit']}. "
+            f"O estoque tem apenas {stock:g} {material['unit']}{held}. "
             "Lance a compra antes de registrar o uso.",
             409,
         )
@@ -105,13 +118,7 @@ async def create_material_usage(
     notes = text(body.get("notes"))
     group = new_id()
 
-    lots = conn.execute(
-        "SELECT id, quantity, remaining_quantity, total_cost FROM material_lots "
-        "WHERE owner_sub = ? AND material_id = ? AND remaining_quantity > 0 "
-        "AND COALESCE(status, 'received') = 'received' "
-        "ORDER BY purchased_at ASC, created_at ASC, id ASC",
-        (owner, material_id),
-    ).fetchall()
+    lots, _ = usable_lots(conn, owner, material_id)
     remaining = quantity
 
     def record(lot_id: str | None, take: float, unit_cost: float) -> None:
@@ -125,12 +132,8 @@ async def create_material_usage(
     for lot in lots:
         if remaining <= 1e-9:
             break
-        take = min(remaining, float(lot["remaining_quantity"] or 0))
-        if take <= 0:
-            continue
-        bought = float(lot["quantity"] or 0)
-        unit_cost = (float(lot["total_cost"] or 0) / bought) if bought > 0 else 0.0
-        record(lot["id"], take, unit_cost)
+        take = min(remaining, lot["usable"])
+        record(lot["id"], take, lot["unit_cost"])
         conn.execute(
             "UPDATE material_lots SET remaining_quantity = remaining_quantity - ?, "
             "updated_at = ? WHERE id = ? AND owner_sub = ?",

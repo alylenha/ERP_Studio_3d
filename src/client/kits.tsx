@@ -1,7 +1,8 @@
 import { useState, type FormEvent } from 'react'
 import type { KitExtra, KitItem, Material, Product } from '../shared/types'
-import { numberText, toNumber } from './number'
+import { decimal, numberText, plural, qty, toNumber } from './number'
 import { finishingItemsOf, lineItemCost, LineItemsEditor, replaceFinishingItems } from './pricing'
+import { Overlay } from './overlay'
 import './kits.css'
 
 // Kits: produto pai formado por outros produtos do catálogo. O kit guarda o
@@ -50,7 +51,7 @@ const brl = (value: number) =>
   new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(
     Number.isFinite(value) ? value : 0,
   )
-const pct = (value: number) => `${value.toFixed(1).replace('.', ',')}%`
+const pct = (value: number) => `${decimal(value, 1)}%`
 const cents = (value: number) => Math.round(value * 100)
 
 const extrasOf = (product: Product | null) => [
@@ -101,8 +102,8 @@ export function KitComposition({
       <div className="calc-lines-head">
         <span>Produtos do kit</span>
         <em>
-          {kit.items.length} produto(s)
-          {extras.length > 0 && ` · ${extras.length} agregado(s)`}
+          {plural(kit.items.length, 'produto', 'produtos')}
+          {extras.length > 0 && ` · ${plural(extras.length, 'agregado', 'agregados')}`}
         </em>
       </div>
       {stale.length > 0 && (
@@ -145,7 +146,7 @@ export function KitComposition({
                     </button>
                   )}
                 </td>
-                <td>{item.quantity}</td>
+                <td>{qty(item.quantity)}</td>
                 <td>{brl(item.costPrice * item.quantity)}</td>
                 <td>{brl(item.sellPrice * item.quantity)}</td>
               </tr>
@@ -193,7 +194,7 @@ export function KitImpactModal({
   onChoose: (choice: KitChoice) => void
 }) {
   return (
-    <div className="overlay" role="presentation">
+    <Overlay onClose={() => onChoose(null)} closeOnBackdrop={false}>
       <div className="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="kit-impact-title">
         <div className="modal-head">
           <h2 id="kit-impact-title">
@@ -216,7 +217,7 @@ export function KitImpactModal({
                   {kit.items.map((item) => (
                     <tr key={item.productId} className={item.changed ? 'changed' : undefined}>
                       <td>
-                        {item.quantity}× {item.name}
+                        {qty(item.quantity)}× {item.name}
                       </td>
                       <td>
                         <Change from={item.costBefore} to={item.costAfter} />
@@ -272,7 +273,7 @@ export function KitImpactModal({
           </button>
         </div>
       </div>
-    </div>
+    </Overlay>
   )
 }
 
@@ -378,7 +379,7 @@ export function KitEditorModal({
   }
 
   return (
-    <div className="overlay" role="presentation">
+    <Overlay onClose={onClose} closeOnBackdrop={false} busy={busy}>
       <form className="modal modal-wide" onSubmit={submit} aria-labelledby="kit-editor-title">
         <div className="modal-head">
           <h2 id="kit-editor-title">{product ? 'Editar kit' : 'Criar kit'}</h2>
@@ -576,6 +577,6 @@ export function KitEditorModal({
           </button>
         </div>
       </form>
-    </div>
+    </Overlay>
   )
 }

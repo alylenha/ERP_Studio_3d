@@ -107,6 +107,9 @@ export type PrintJob = {
   quoteId?: string | null
   cancelledAt?: number | null
   cancelReason?: string | null
+  // Dia do prazo (meia-noite de Brasília, em ms) e nome da impressora.
+  dueAt?: number | null
+  printer?: string | null
 }
 // Registro da trilha de auditoria do job (editar, cancelar, reativar, remover).
 export type JobChangeItem = {
@@ -162,6 +165,9 @@ export type Material = {
   supplyGroup?: 'finishing' | 'assembly' | 'packaging' | null
   // Especificação livre: grão da lixa, volume do spray, número do pincel.
   spec?: string | null
+  // Parte do saldo em lotes bloqueados por defeito e quantidade já comprada a caminho.
+  blockedStock?: number
+  onOrder?: number
   ownerSub: string
   createdAt: number
   updatedAt: number
@@ -344,9 +350,28 @@ export type MaterialLot = {
   payableId: string | null
   payableStatus: PayableStatus | null
   payableDueDate: number | null
+  // Bloqueio por defeito em vigor (null = lote liberado).
+  blockedAt?: number | null
+  blockedBy?: string | null
+  blockReason?: string | null
+  blockReasonLabel?: string | null
+  blockNotes?: string | null
   ownerSub: string
   createdAt: number
   updatedAt: number
+}
+/** Histórico de bloqueios do lote; sem `releasedAt` = ainda bloqueado. */
+export type MaterialLotBlock = {
+  id: string
+  materialLotId: string
+  reason: string
+  reasonLabel: string
+  notes: string | null
+  blockedBy: string | null
+  blockedAt: number
+  releasedBy: string | null
+  releasedAt: number | null
+  releaseNotes: string | null
 }
 export type PayableStatus = 'open' | 'paid' | 'cancelled'
 /** Ajuste de saldo do estoque, com motivo (trilha de auditoria). */

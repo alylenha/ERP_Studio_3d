@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent } from 'react'
 import type { ProductVersion, TechLink } from '../shared/types'
+import { decimal, plural } from './number'
 import './product-sheet.css'
 
 // Ficha técnica do produto: links, texto livre e anexos.
@@ -36,11 +37,11 @@ async function call<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 const messageOf = (reason: unknown) =>
-  reason instanceof Error ? reason.message : 'Algo deu errado. Tente novamente.'
+  reason instanceof Error ? reason.message : 'Não foi possível concluir. Tente de novo.'
 
 const sizeLabel = (bytes: number) =>
   bytes >= 1024 * 1024
-    ? `${(bytes / 1024 / 1024).toFixed(1).replace('.', ',')} MB`
+    ? `${decimal(bytes / 1024 / 1024, 1)} MB`
     : `${Math.max(1, Math.round(bytes / 1024))} KB`
 
 const hostOf = (url: string) => {
@@ -271,7 +272,7 @@ export function ProductFiles({ productId, enabled }: { productId: string; enable
     <div className="version-block">
       <div className="calc-lines-head">
         <span>Ficha técnica · anexos</span>
-        <em>{files.length ? `${files.length} arquivo(s)` : 'nenhum arquivo'}</em>
+        <em>{files.length ? plural(files.length, 'arquivo', 'arquivos') : 'nenhum arquivo'}</em>
       </div>
       {files.length > 0 && (
         <ul className="sheet-files">
